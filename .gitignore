@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+data/
+# Environments
+.venv/
+venv/
+AGENTS.md
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Generated datasets
+/02-data-preparation-pipeline/data/
+/02-data-preparation-pipeline/data_pipeline/data/
+/03-model-training-pipeline/data/
+
+# Training artifacts
+runs/
+.vits/
+.vits_project/
+wandb/
+
+# Model weights
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+*.onnx
+
+# Local model storage
+/05-vits-tts-app/backend/models/
+
+# Local and generated artifacts across all stages
+/data_pipeline/data/
+/data/
+.conda/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+*.log
+events.out.tfevents.*
+resolved_environment.txt
+vits_backups/
+trainer_*_log.txt
+.aws/
+.ssh/
+.netrc
+*.pem
+*.key
