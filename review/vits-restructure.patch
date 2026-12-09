@@ -1,0 +1,1606 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..b8a2e76
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,37 @@
++**
++!pyproject.toml
++
++!02-data-preparation-pipeline/
++02-data-preparation-pipeline/*
++!02-data-preparation-pipeline/data_pipeline/
++02-data-preparation-pipeline/data_pipeline/*
++!02-data-preparation-pipeline/data_pipeline/*.py
++
++!03-model-training-pipeline/
++03-model-training-pipeline/*
++!03-model-training-pipeline/source/
++03-model-training-pipeline/source/*
++!03-model-training-pipeline/source/__init__.py
++!03-model-training-pipeline/source/adapters/
++03-model-training-pipeline/source/adapters/*
++!03-model-training-pipeline/source/adapters/*.py
++!03-model-training-pipeline/source/config/
++03-model-training-pipeline/source/config/*
++!03-model-training-pipeline/source/config/*.py
++!03-model-training-pipeline/source/config/train.yml
++!03-model-training-pipeline/source/core/
++03-model-training-pipeline/source/core/*
++!03-model-training-pipeline/source/core/*.py
++
++!05-vits-tts-app/
++05-vits-tts-app/*
++!05-vits-tts-app/backend/
++05-vits-tts-app/backend/*
++!05-vits-tts-app/backend/*.py
++!05-vits-tts-app/backend/requirements.txt
++!05-vits-tts-app/backend/Dockerfile
++!05-vits-tts-app/frontend/
++05-vits-tts-app/frontend/*
++!05-vits-tts-app/frontend/app.py
++!05-vits-tts-app/frontend/requirements.txt
++!05-vits-tts-app/frontend/Dockerfile
+diff --git a/.gitignore b/.gitignore
+index 764c91e..4b6ef87 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -32,4 +32,24 @@ wandb/
+ *.onnx
+ 
+ # Local model storage
+-/05-vits-tts-app/backend/models/
+\ No newline at end of file
++/05-vits-tts-app/backend/models/
++
++# Local and generated artifacts across all stages
++/data_pipeline/data/
++/data/
++.conda/
++.mypy_cache/
++.ruff_cache/
++*.egg-info/
++build/
++dist/
++*.log
++events.out.tfevents.*
++resolved_environment.txt
++vits_backups/
++trainer_*_log.txt
++.aws/
++.ssh/
++.netrc
++*.pem
++*.key
+diff --git a/01-model-architecture-analysis/README.md b/01-model-architecture-analysis/README.md
+new file mode 100644
+index 0000000..bfafcd8
+--- /dev/null
++++ b/01-model-architecture-analysis/README.md
+@@ -0,0 +1,11 @@
++# VITS architecture analysis
++
++VITS jointly trains a text-conditioned latent model and an adversarial waveform generator. It uses a normalizing flow to connect the text prior to the audio posterior, monotonic alignment to learn text-to-audio timing, and a stochastic duration predictor for inference. The original evaluation provides research context for the architecture. [ICML 2021 paper](https://proceedings.mlr.press/v139/kim21f.html)
++
++| Directory | Purpose |
++| --- | --- |
++| [Papers](papers/README.md) | Primary sources, official code, and citation details. |
++| [Diagrams](diagrams/vits-flow.md) | Data flow for this bilingual implementation during training and inference. |
++| [Study notes](study-notes/bilingual-transfer.md) | Project decisions for tokenization, conditioning, and transfer. |
++
++Record the architecture, datasets, evaluation conditions, and sources when comparing VITS with work on the StyleTTS2 or YourTTS branches. Store measured outcomes with the evaluation artifacts and identify the checkpoint used.
+diff --git a/01-model-architecture-analysis/diagrams/vits-flow.md b/01-model-architecture-analysis/diagrams/vits-flow.md
+new file mode 100644
+index 0000000..f211267
+--- /dev/null
++++ b/01-model-architecture-analysis/diagrams/vits-flow.md
+@@ -0,0 +1,32 @@
++# Bilingual VITS data flow
++
++## Training
++
++```mermaid
++flowchart LR
++  T["Normalized characters"] --> P["Text prior"]
++  A["Training audio"] --> Q["Audio posterior"]
++  Q --> F["Normalizing flow"]
++  F --> M["Monotonic alignment"]
++  P --> M
++  M --> U["Duration targets"]
++  Q --> D["Conditioned waveform decoder"]
++  C["Speaker and language IDs"] --> D
++  D --> W["Generated waveform"]
++  W --> G["Adversarial discriminator"]
++```
++
++## Inference
++
++```mermaid
++flowchart LR
++  T["Characters and language"] --> P["Text prior"]
++  P --> U["Predict token durations"]
++  U --> L["Expand prior to acoustic frames and sample"]
++  L --> F["Inverse flow"]
++  F --> D["Waveform decoder"]
++  S["Speaker ID"] --> D
++  D --> W["22,050 Hz WAV"]
++```
++
++The graphs highlight the main paths. See the paper for the objectives and conditioning details. [VITS paper](https://proceedings.mlr.press/v139/kim21f.html)
+diff --git a/01-model-architecture-analysis/papers/README.md b/01-model-architecture-analysis/papers/README.md
+new file mode 100644
+index 0000000..25f19d3
+--- /dev/null
++++ b/01-model-architecture-analysis/papers/README.md
+@@ -0,0 +1,5 @@
++# Primary references
++
++- Kim, Jaehyeon, Jungil Kong, and Juhee Son. “Conditional Variational Autoencoder with Adversarial Learning for End-to-End Text-to-Speech.” ICML 2021. [Proceedings](https://proceedings.mlr.press/v139/kim21f.html) · [Paper PDF](https://proceedings.mlr.press/v139/kim21f/kim21f.pdf)
++- The authors' repository contains the VITS model, training entry point, and inference demo. [Official implementation](https://github.com/jaywalnut310/vits)
++- This branch uses the Coqui TTS implementation through the pinned training environment. [Coqui TTS](https://github.com/idiap/coqui-ai-TTS)
+diff --git a/01-model-architecture-analysis/study-notes/bilingual-transfer.md b/01-model-architecture-analysis/study-notes/bilingual-transfer.md
+new file mode 100644
+index 0000000..2602fc1
+--- /dev/null
++++ b/01-model-architecture-analysis/study-notes/bilingual-transfer.md
+@@ -0,0 +1,10 @@
++# Bilingual conditioning and transfer
++
++| Decision | Effect |
++| --- | --- |
++| Audited character vocabulary | Bengali and English share one character tokenizer. Resume and inference verify the saved token order. |
++| Speaker and language IDs | The model uses 256-dimensional speaker and 4-dimensional language embeddings. ID maps travel with the checkpoint. |
++| Acoustic transfer | Map compatible pretrained tensors into the posterior encoder, flow, and waveform decoder. Preserve the saved weight-normalization mapping and require full coverage of these modules. |
++| Fresh initialization for the remaining modules | The bilingual text encoder, duration predictor, embedding tables, and discriminator start from their target-model initialization. |
++
++The actual implementation and compatibility checks live in the [training package](../../03-model-training-pipeline/README.md).
+diff --git a/02-data-preparation-pipeline/README.md b/02-data-preparation-pipeline/README.md
+new file mode 100644
+index 0000000..9141ca9
+--- /dev/null
++++ b/02-data-preparation-pipeline/README.md
+@@ -0,0 +1,48 @@
++# Data preparation pipeline
++
++Turn the private Bengali and English source splits into 22,050 Hz mono PCM WAV files, an audited character inventory, and a reproducible training manifest.
++
++![Implemented data preparation steps](diagrams/data-pipeline.svg)
++
++## Sources and schema
++
++The pipeline streams the private Hub datasets at a resolved revision, or reads local Parquet files named `train-*.parquet` and `validation-*.parquet` for each language. Local source shards are fingerprinted by SHA-256. [Bengali source](https://huggingface.co/datasets/RizitoREE/bengali-tts) · [English source](https://huggingface.co/datasets/RizitoREE/english-tts)
++
++| Field | Required content |
++| --- | --- |
++| `audio` | Embedded WAV bytes. The pipeline decodes them with SoundFile. |
++| `normalized_text` | Text supplied by the source. The pipeline applies NFC and collapses whitespace. |
++| `speaker_id` | Integer speaker identifier from the source. |
++| `source_dataset` | Non-empty corpus name. Together with language and speaker ID it identifies a speaker. |
++
++The recorded dataset audit reports:
++
++| Metric | Bengali | English | Total |
++| --- | ---: | ---: | ---: |
++| Source rows | 47,018 | 28,561 | 75,579 |
++| Train | 45,966 | 27,891 | 73,857 |
++| Validation | 939 | 546 | 1,485 |
++| Usable | 46,905 | 28,437 | 75,342 |
++| Hours | 43.49 | 25.00 | 68.49 |
++| Training speakers | 15 | 180 | 195 |
++
++## Run and validate
++
++Install the [training environment](../03-model-training-pipeline/README.md#environment-setup) from the repository root. Edit `source/config/train.yml` inside stage 3 or pass an override file to the CLI. Relative dataset and shard paths resolve from stage 3.
++
++For private Hub access, add a read token to `~/.config/vits/.env` as `HF_TOKEN`, use `VITS_ENV_FILE` to select another file, or supply `HF_TOKEN` in the process environment. The Kaggle notebook uses Kaggle Secrets. A complete local Parquet configuration needs no Hub authentication.
++
++```bash
++python -m data_pipeline
++```
++
++The pipeline validates mono WAV format, duration, finite and non-silent audio, and enough acoustic frames for text alignment. It resamples, hashes normalized PCM to remove duplicates across both languages and splits, then preserves seen-speaker validation and deterministically tops it up toward 2% per speaker using seed 42. It holds out validation clips whose speaker has no training clip.
++
++| Output | What to review |
++| --- | --- |
++| `wav/`, `manifest.json` | Relative WAV paths, row IDs, normalized text, speaker and language IDs, split, frames, audio hashes, source revisions, and processing policy. |
++| `data_report.json`, `rejected.json` | Counts, duration, speakers, split ratios, and rejection reasons. |
++| `unseen_speaker_holdout.json` | Validation-only speaker rows held out from training and validation. |
++| `characters_raw.json`, `characters_normalized.json` | Character counts and whether each character belongs to the base inventory. |
++
++To train on an already prepared dataset, set `data_root` to its existing directory and proceed to the training spec after reviewing the reports. The data-preparation command reuses an intact cache when provenance, rate, pipeline version, and split policy match. Choose a fresh cache directory when those inputs change. Keep both source and generated data outside Git.
+diff --git a/data_pipeline/__init__.py b/02-data-preparation-pipeline/data_pipeline/__init__.py
+similarity index 100%
+rename from data_pipeline/__init__.py
+rename to 02-data-preparation-pipeline/data_pipeline/__init__.py
+diff --git a/data_pipeline/__main__.py b/02-data-preparation-pipeline/data_pipeline/__main__.py
+similarity index 100%
+rename from data_pipeline/__main__.py
+rename to 02-data-preparation-pipeline/data_pipeline/__main__.py
+diff --git a/data_pipeline/pipeline.py b/02-data-preparation-pipeline/data_pipeline/pipeline.py
+similarity index 100%
+rename from data_pipeline/pipeline.py
+rename to 02-data-preparation-pipeline/data_pipeline/pipeline.py
+diff --git a/02-data-preparation-pipeline/diagrams/data-pipeline.svg b/02-data-preparation-pipeline/diagrams/data-pipeline.svg
+new file mode 100644
+index 0000000..55d3590
+--- /dev/null
++++ b/02-data-preparation-pipeline/diagrams/data-pipeline.svg
+@@ -0,0 +1,44 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="760" height="516" viewBox="0 0 760 516" role="img" aria-labelledby="title desc">
++  <title id="title">Bengali and English data preparation</title>
++  <desc id="desc">Private Hub revisions or local Parquet feed text and WAV validation. Deduplicated clips are split per speaker. Outputs are WAVs, the manifest and audit reports. Compatible preparations can be reused.</desc>
++  <defs>
++    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
++      <path d="M0 0L10 5L0 10Z" fill="#457087"/>
++    </marker>
++  </defs>
++  <rect width="760" height="516" rx="22" fill="#f3f7fa"/>
++  <g font-family="system-ui, sans-serif" fill="#17364b" text-anchor="middle">
++    <text x="380" y="42" font-size="24" font-weight="700">Data preparation</text>
++    <g fill="#fff" stroke="#b6cbd9" stroke-width="2">
++      <rect x="60" y="62" width="280" height="60" rx="12"/>
++      <rect x="420" y="62" width="280" height="60" rx="12"/>
++      <rect x="105" y="150" width="550" height="71" rx="12"/>
++      <rect x="105" y="252" width="550" height="62" rx="12"/>
++      <rect x="105" y="345" width="550" height="65" rx="12"/>
++    </g>
++    <g fill="none" stroke="#457087" stroke-width="2" marker-end="url(#arrow)">
++      <path d="M200 122V136H373V150"/>
++      <path d="M560 122V136H387V150"/>
++      <path d="M380 221V252"/>
++      <path d="M380 314V345"/>
++      <path d="M380 410V439"/>
++    </g>
++    <g font-size="17" font-weight="700">
++      <text x="200" y="88">Private Hugging Face splits</text>
++      <text x="560" y="88">Local Parquet splits</text>
++      <text x="380" y="178">Normalize text and validate WAVs</text>
++      <text x="380" y="279">Resample and deduplicate PCM</text>
++      <text x="380" y="373">Build the speaker-aware split</text>
++    </g>
++    <g font-size="13">
++      <text x="200" y="108">Pin each dataset revision</text>
++      <text x="560" y="108">Hash source shards</text>
++      <text x="380" y="200">NFC, whitespace, mono audio, duration, silence, text alignment</text>
++      <text x="380" y="299">22,050 Hz mono PCM with waveform hashes across languages and splits</text>
++      <text x="380" y="394">Top up seen-speaker validation and hold out unseen speakers</text>
++    </g>
++    <rect x="105" y="439" width="550" height="61" rx="12" fill="#175968"/>
++    <text x="380" y="466" fill="#fff" font-size="16" font-weight="700">WAVs, manifest, character audits, reports, and holdout</text>
++    <text x="380" y="485" fill="#f0fcff" font-size="13">Reuse the prepared cache when source and split settings match</text>
++  </g>
++</svg>
+diff --git a/03-model-training-pipeline/README.md b/03-model-training-pipeline/README.md
+new file mode 100644
+index 0000000..491cf58
+--- /dev/null
++++ b/03-model-training-pipeline/README.md
+@@ -0,0 +1,78 @@
++# Model training pipeline
++
++The training package builds the bilingual Coqui VITS model, launches one CUDA worker per visible GPU, and manages full-state checkpoints. The text path uses an audited character inventory. Speaker and language embeddings condition the model, which produces 22,050 Hz audio. [Architecture details](../01-model-architecture-analysis/README.md)
++
++## Environment setup
++
++Use a dedicated Python environment. The local configuration was developed with Python 3.13 and the CUDA 12.4 PyTorch 2.6.0 wheels. GPU training supports one or two NVIDIA CUDA GPUs. Check driver compatibility and free GPU memory before selecting a batch size.
++
++From the repository root:
++
++```bash
++python -m venv .venv
++source .venv/bin/activate
++python -m pip install --index-url https://download.pytorch.org/whl/cu124 \
++  torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0
++python -m pip install -r 03-model-training-pipeline/requirements.txt
++python -m pip install -e .
++python -m unittest discover -s 03-model-training-pipeline/tests
++```
++
++The editable install maps the numbered folders to the existing Python package names. Run commands from the repository root. Relative runtime paths in YAML resolve from stage 3. By default, stage 2 holds the prepared dataset, and stage 3 holds new `runs/` outputs. Use an absolute `data_root` to reuse a pre-existing prepared dataset.
++
++## Configuration and initialization
++
++Edit [train.yml](source/config/train.yml) or supply a partial YAML override with `--config`. Workflow settings include GPU IDs, per-GPU batch sizes, worker count, epoch count, learning rates, mixed precision, and checkpoint retention.
++
++| Initialization | Behavior |
++| --- | --- |
++| `scratch` | Initialize the bilingual architecture with fresh weights. |
++| `transfer` | Resolve the configured revision of `tts-hub/vits-en-vctk`, validate audio settings, and load compatible acoustic weights into the posterior encoder, flow, and waveform decoder. |
++| `resume` | Point `resume_dir` at a saved run. Verify the dataset fingerprint, IDs, vocabulary, GPU count, and checkpoint state, then continue for `epochs_per_session` additional epochs. |
++
++The launcher selects the highest valid periodic checkpoint or a valid best checkpoint fallback. Set `checkpoint_path` to an absolute path or a filename relative to `resume_dir` to select one directly. Resume restores both optimizers and schedulers, the AMP scaler when enabled, and the completed epoch and global step. It reuses the saved batch sizes and precision, and writes a new run directory.
++
++### Virtual epochs
++
++Set `steps_per_epoch` to a positive number to run that many batches per rank, or to `null` to use a full dataset pass. Ranks receive separate slices of a deterministic shuffled global batch, with padding at the end of a pass. Validation, eligible scheduler updates, and checkpoint decisions run at epoch boundaries. Changing the number of steps in a virtual epoch changes how often those boundaries occur per training batch.
++
++Use these settings for a short resume check when two GPUs are available:
++
++```yaml
++mode: smoke
++init_mode: scratch
++gpu_ids: '0,1'
++epochs_per_session: 2
++steps_per_epoch: 10
++save_every_n_epochs: 1
++```
++
++After the first run reaches step 20, set `init_mode: resume` and set `resume_dir` to that run. A further two epochs should reach step 40. The notebook describes how to check both rank logs.
++
++## Launch and monitor
++
++Follow [run_commands.md](run_commands.md) for the tmux workflow. Validate the data audit before passing `--approve-data`. Rank zero writes periodic and final checkpoints and keeps the configured number of periodic checkpoints. Press `Ctrl+C` once for a graceful stop at the next epoch boundary.
++
++TensorBoard events and worker logs live in the run directory. If TensorBoard is installed, view the events with:
++
++```bash
++python -m tensorboard.main --logdir 03-model-training-pipeline/runs
++```
++
++W&B is optional. Install `wandb` in your training environment and set `wandb.mode` to `offline` or `online` in YAML. Online tracking reads `WANDB_API_KEY` from the environment or Kaggle Secrets.
++
++## Kaggle and the notebook
++
++Open the [standalone notebook](notebook/vits-training.ipynb). Run through cell 22 to emit the project files. Generation defaults to `.vits_project/` locally or `/kaggle/working/vits_project/` on Kaggle. Set `VITS_PROJECT_DIR` to choose another destination.
++
++For Kaggle training, enable Internet and select a GPU accelerator, then enable the optional dependency setup in the notebook. Prepare or reuse the data, review the audit, generate a run spec at cell 34, and launch at cell 36. For a terminal-based run, use the printed project and spec paths in tmux. The notebook's backup cell can archive checkpoints and companion files to retain between Kaggle sessions.
++
++After editing package files in the repository, refresh the embedded sources from the repository root:
++
++```bash
++python 03-model-training-pipeline/scripts/sync_notebook.py
++```
++
++## Known limitations
++
++The launcher uses Linux file locks and CUDA training workers. Exact resume depends on matching prepared data, vocabulary, and rank count. Older incomplete checkpoints may contain model weights suitable for inference while lacking optimizer, scheduler, or AMP state for full resume. A completed model bundle is required for application inference.
+diff --git a/03-model-training-pipeline/notebook/export-readme.md b/03-model-training-pipeline/notebook/export-readme.md
+new file mode 100644
+index 0000000..ea0a288
+--- /dev/null
++++ b/03-model-training-pipeline/notebook/export-readme.md
+@@ -0,0 +1,43 @@
++# VITS notebook project
++
++This directory was generated by the training notebook. Run Python commands from this directory so the local `source` and `data_pipeline` packages are importable.
++
++```text
++[Prepared dataset] → [Training YAML] → [Run spec] → [Checkpoint] → [WAV]
++```
++
++## Prepare or reuse a dataset
++
++Install the PyTorch build for your device, then run `python -m pip install -r requirements.txt` in your training or inference environment. The notebook's optional setup cell installs the pinned CUDA training stack on Kaggle.
++
++For private local downloads, set `HF_TOKEN` in `~/.config/vits/.env` or set `VITS_ENV_FILE` to the path of your credentials file. Kaggle preparation reads `HF_TOKEN` from Kaggle Secrets. Edit `source/config/train.yml` to select local Parquet shards or an existing prepared data directory.
++
++```bash
++python -m data_pipeline
++python -m unittest discover -s tests
++```
++
++## Train from tmux
++
++Review the dataset audit files before creating the spec. Inside a tmux pane in this directory, run:
++
++```bash
++SPEC_PATH="$(python -m source.config.run_spec --approve-data)" &&
++  python -m source.core.launch --spec "$SPEC_PATH" --gpus 0,1
++```
++
++For a one-GPU host, set `gpu_ids: '0'` in the YAML and pass `--gpus 0`. Resume with the GPU count used by the original run. Runs are written to `runs/` by default.
++
++## Serve a completed checkpoint
++
++Keep the checkpoint and `config.json`, `speaker_map.json`, `language_map.json`, and `vocabulary.json` in the same directory. Set `VITS_CHECKPOINT` to select a filename other than `best_model.pth`.
++
++```bash
++VITS_RUN_DIR=/absolute/path/to/completed/run python -m uvicorn source.adapters.api:app --host 127.0.0.1 --port 8000
++```
++
++In a second terminal, run:
++
++```bash
++python -m streamlit run source/pages/synthesize.py --server.address 127.0.0.1
++```
+diff --git a/notebook/vits-training.ipynb b/03-model-training-pipeline/notebook/vits-training.ipynb
+similarity index 95%
+rename from notebook/vits-training.ipynb
+rename to 03-model-training-pipeline/notebook/vits-training.ipynb
+index 2e5e9d4..9594d90 100644
+--- a/notebook/vits-training.ipynb
++++ b/03-model-training-pipeline/notebook/vits-training.ipynb
+@@ -35,7 +35,7 @@
+    "source": [
+     "# VITS | Bengali + English multi-speaker training\n",
+     "\n",
+-    "Run through cell **22** to generate the packaged project. The files-only path uses Python's standard library and starts no training. The output defaults to `.vits_project/` locally or `/kaggle/working/vits_project/` on Kaggle. Set `VITS_PROJECT_DIR` before opening the notebook to choose another directory.\n",
++    "Run through cell **22** to generate a self-contained project with the Python packages, app, tests, and configuration. The files-only path uses Python's standard library and starts no training. The output defaults to `.vits_project/` locally or `/kaggle/working/vits_project/` on Kaggle. Set `VITS_PROJECT_DIR` before opening the notebook to choose another directory.\n",
+     "\n",
+     "For training, continue through data preparation and cell **34** to generate `SPEC_PATH`. Run the launcher from the generated project in tmux, or use the notebook launch cell on Kaggle. See the generated `README.md` for FastAPI and Streamlit commands."
+    ],
+@@ -338,7 +338,7 @@
+    "source": [
+     "## 2 · Materialize the project files\n",
+     "\n",
+-    "The next cells build the same directory layout as the repository under the project output printed above. Change training settings in the generated `source/config/train.yml`. Rerunning the file-writing cells preserves an existing copy of that YAML."
++    "The next cells generate a portable, flat project under the output path printed above. On Kaggle or a standalone machine, this project contains the packages needed to run the notebook without the numbered repository stages. Change training settings in the generated `source/config/train.yml`. Rerunning the file-writing cells preserves an existing copy of that YAML."
+    ],
+    "metadata": {}
+   },
+@@ -379,72 +379,52 @@
+    "cell_type": "code",
+    "source": [
+     "# Generated from repository files by scripts/sync_notebook.py.\n",
+-    "write_project_file('README.md', r'''# Bengali and English VITS\n",
++    "write_project_file('README.md', r'''# VITS notebook project\n",
+     "\n",
+-    "Prepare bilingual speech data, train a multi-speaker Coqui VITS model from tmux, and serve WAV audio through FastAPI and Streamlit.\n",
++    "This directory was generated by the training notebook. Run Python commands from this directory so the local `source` and `data_pipeline` packages are importable.\n",
+     "\n",
+     "```text\n",
+-    "[Prepare data] → [YAML → run spec] → [Train in tmux] → [Saved run]\n",
+-    "[Streamlit] → [FastAPI] → [Saved model + speaker maps] → [WAV]\n",
++    "[Prepared dataset] → [Training YAML] → [Run spec] → [Checkpoint] → [WAV]\n",
+     "```\n",
+     "\n",
+-    "| Path | Purpose |\n",
+-    "| --- | --- |\n",
+-    "| `data_pipeline/` | Fetch and prepare audio, validate splits, and write the dataset audit. |\n",
+-    "| `source/config/train.yml` | Set paths, initialization mode, per-GPU batch sizes, and checkpoint policy. |\n",
+-    "| `source/core/` | Launch training, handle checkpoints, and load or run the model. |\n",
+-    "| `source/adapters/`, `source/pages/` | FastAPI and W&B integrations, and the Streamlit synthesis page. |\n",
+-    "| `tests/` | CPU tests for data preparation, launch configuration, and training state. |\n",
+-    "| `data/prepared/`, `runs/` | Local generated data, run specs, logs, and checkpoints. |\n",
+-    "\n",
+-    "The packaged workflow can read a completed run or prepared dataset from `.vits/`. Its output commands reject paths under `.vits/`.\n",
+-    "\n",
+-    "To generate the packaged project from `vits-training.ipynb`, run through cell 22. The notebook writes to `.vits_project/` locally or `/kaggle/working/vits_project/` on Kaggle. Set `VITS_PROJECT_DIR` to choose another directory. After editing the repository code, refresh the embedded notebook files with `python scripts/sync_notebook.py` from the repository root.\n",
++    "## Prepare or reuse a dataset\n",
+     "\n",
+-    "## Install\n",
++    "Install the PyTorch build for your device, then run `python -m pip install -r requirements.txt` in your training or inference environment. The notebook's optional setup cell installs the pinned CUDA training stack on Kaggle.\n",
+     "\n",
+-    "Run from the repository root in a separate Conda environment or install after the current training job finishes. The CUDA wheel command matches the notebook's CUDA 12.4 setup.\n",
++    "For private local downloads, set `HF_TOKEN` in `~/.config/vits/.env` or set `VITS_ENV_FILE` to the path of your credentials file. Kaggle preparation reads `HF_TOKEN` from Kaggle Secrets. Edit `source/config/train.yml` to select local Parquet shards or an existing prepared data directory.\n",
+     "\n",
+     "```bash\n",
+-    "conda activate vits\n",
+-    "python -m pip install torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0 \\\n",
+-    "  --index-url https://download.pytorch.org/whl/cu124\n",
+-    "python -m pip install -r requirements.txt\n",
++    "python -m data_pipeline\n",
+     "python -m unittest discover -s tests\n",
+     "```\n",
+     "\n",
+-    "## Prepare and train\n",
++    "## Train from tmux\n",
+     "\n",
+-    "1. For private dataset access, put `HF_TOKEN` in `~/.config/vits/.env` or set `VITS_ENV_FILE` to another `.env` file. Alternatively, set `local_dirs.bn` and `local_dirs.en` in `source/config/train.yml` to directories with Parquet splits.\n",
+-    "2. Run `python -m data_pipeline`, then review `data_report.json`, `rejected.json`, and `characters_normalized.json` in the prepared data directory. To reuse existing prepared data, set `data_root: .vits/data` in the YAML and begin at step 3.\n",
+-    "3. Edit `source/config/train.yml` and run `python -m source.config.run_spec --approve-data`. Both commands also take `--config` for a YAML file that overrides the defaults. Relative data and run paths are resolved from the repository root.\n",
+-    "4. Open `tmux new-session -s vits-next`. Inside tmux, activate the environment and use the path printed in step 3.\n",
++    "Review the dataset audit files before creating the spec. Inside a tmux pane in this directory, run:\n",
+     "\n",
+-    "   ```bash\n",
+-    "   conda activate vits\n",
+-    "   python -m source.core.launch --spec '/path/printed/by/run_spec' --gpus 0,1\n",
+-    "   ```\n",
+-    "\n",
+-    "Detach with `Ctrl+B` then `D`. Press `Ctrl+C` once in the training pane to request a stop after the current epoch is saved. `runs/.experiments/<session>/active_run.json` points to the actual run folder.\n",
++    "```bash\n",
++    "SPEC_PATH=\"$(python -m source.config.run_spec --approve-data)\" &&\n",
++    "  python -m source.core.launch --spec \"$SPEC_PATH\" --gpus 0,1\n",
++    "```\n",
+     "\n",
+-    "For resume, set `init_mode: resume` and `resume_dir` to the saved run directory. Use the same dataset, mode, character inventory, and GPU count. Resume reuses the saved per-GPU batch sizes and precision and runs `epochs_per_session` additional epochs. The YAML's `checkpoint_path` can select a specific checkpoint. Otherwise the launcher selects a valid one from the run.\n",
++    "For a one-GPU host, set `gpu_ids: '0'` in the YAML and pass `--gpus 0`. Resume with the GPU count used by the original run. Runs are written to `runs/` by default.\n",
+     "\n",
+     "## Serve a completed checkpoint\n",
+     "\n",
+-    "Point FastAPI at a run directory containing `config.json`, `speaker_map.json`, `language_map.json`, `vocabulary.json`, and a checkpoint. Use `VITS_CHECKPOINT` to select a filename other than `best_model.pth`. Serving defaults to CPU. Set `VITS_DEVICE=cuda:0` only when a GPU is available for inference.\n",
++    "Keep the checkpoint and `config.json`, `speaker_map.json`, `language_map.json`, and `vocabulary.json` in the same directory. Set `VITS_CHECKPOINT` to select a filename other than `best_model.pth`.\n",
+     "\n",
+     "```bash\n",
+-    "VITS_RUN_DIR='/path/to/completed/run' python -m uvicorn source.adapters.api:app --host 127.0.0.1 --port 8000\n",
++    "VITS_RUN_DIR=/absolute/path/to/completed/run python -m uvicorn source.adapters.api:app --host 127.0.0.1 --port 8000\n",
+     "```\n",
+     "\n",
+-    "Open another terminal from the repository root, activate the same environment, and start Streamlit. The page connects to `http://127.0.0.1:8000` by default. Set `VITS_API_URL` to use a different API address.\n",
++    "In a second terminal, run:\n",
+     "\n",
+     "```bash\n",
+     "python -m streamlit run source/pages/synthesize.py --server.address 127.0.0.1\n",
+     "```\n",
+     "''')\n",
+     "\n",
+-    "write_project_file('requirements.txt', r'''# PyTorch CUDA wheels are installed separately.\n",
++    "write_project_file('requirements.txt', r'''# Install PyTorch separately for CPU or CUDA.\n",
+     "coqui-tts==0.27.5\n",
+     "coqui-tts-trainer==0.3.1\n",
+     "coqpit-config==0.2.2\n",
+@@ -464,12 +444,61 @@
+     "requests==2.34.2\n",
+     "''')\n",
+     "\n",
+-    "write_project_file('.gitignore', r'''.vits/\n",
+-    "/.vits_project/\n",
++    "write_project_file('.gitignore', r'''# Python\n",
++    "__pycache__/\n",
++    "*.py[cod]\n",
++    ".ipynb_checkpoints/\n",
++    ".pytest_cache/\n",
++    "\n",
++    "# Environments\n",
++    ".venv/\n",
++    "venv/\n",
++    "\n",
++    "# Secrets\n",
+     ".env\n",
++    ".env.*\n",
++    "!.env.example\n",
++    "\n",
++    "# Generated datasets\n",
++    "/02-data-preparation-pipeline/data/\n",
++    "/02-data-preparation-pipeline/data_pipeline/data/\n",
++    "/03-model-training-pipeline/data/\n",
++    "\n",
++    "# Training artifacts\n",
++    "runs/\n",
++    ".vits/\n",
++    ".vits_project/\n",
++    "wandb/\n",
++    "\n",
++    "# Model weights\n",
++    "*.pth\n",
++    "*.pt\n",
++    "*.ckpt\n",
++    "*.safetensors\n",
++    "*.onnx\n",
++    "\n",
++    "# Local model storage\n",
++    "/05-vits-tts-app/backend/models/\n",
++    "\n",
++    "# Local and generated artifacts across all stages\n",
++    "/data_pipeline/data/\n",
+     "/data/\n",
+-    "/runs/\n",
+-    "__pycache__/\n",
++    ".conda/\n",
++    ".mypy_cache/\n",
++    ".ruff_cache/\n",
++    "*.egg-info/\n",
++    "build/\n",
++    "dist/\n",
++    "*.log\n",
++    "events.out.tfevents.*\n",
++    "resolved_environment.txt\n",
++    "vits_backups/\n",
++    "trainer_*_log.txt\n",
++    ".aws/\n",
++    ".ssh/\n",
++    ".netrc\n",
++    "*.pem\n",
++    "*.key\n",
+     "''')\n",
+     "\n",
+     "write_project_file('data_pipeline/__init__.py', r'''\"\"\"Dataset preparation for bilingual VITS.\"\"\"\n",
+@@ -1216,6 +1245,7 @@
+     "\n",
+     "import yaml\n",
+     "\n",
++    "# In an editable install this is stage 3. Notebook exports use their flat root.\n",
+     "PROJECT_ROOT = Path(__file__).resolve().parents[2]\n",
+     "DEFAULT_CONFIG = Path(__file__).with_name('train.yml')\n",
+     "\n",
+@@ -1250,7 +1280,7 @@
+     "    return resolved\n",
+     "''')\n",
+     "\n",
+-    "write_project_file('source/config/train.yml', r'''data_root: data/prepared\n",
++    "write_project_file('source/config/train.yml', r'''data_root: data_pipeline/data\n",
+     "output_dir: runs\n",
+     "local_dirs: {}\n",
+     "revisions: {}\n",
+@@ -1265,15 +1295,15 @@
+     "# Batch sizes are per GPU. Resume uses the saved batch sizes.\n",
+     "batch_size: 64\n",
+     "eval_batch_size: 32\n",
+-    "epochs_per_session: 10\n",
++    "epochs_per_session: 50\n",
+     "# Use null for a full pass through the training data.\n",
+-    "steps_per_epoch: 500\n",
++    "steps_per_epoch: 5000\n",
+     "save_every_n_epochs: 1\n",
+     "keep_last_n_checkpoints: 3\n",
+     "lr_gen: 0.0001\n",
+     "lr_disc: 0.0002\n",
+     "mixed_precision: true\n",
+-    "workers: 2\n",
++    "workers: 4\n",
+     "\n",
+     "base_repo: tts-hub/vits-en-vctk\n",
+     "base_revision: null\n",
+@@ -3124,7 +3154,15 @@
+   {
+    "id": "d138954b-0ce9-4558-a554-c52426cb4310",
+    "cell_type": "markdown",
+-   "source": "### Verify the final train and validation split\n\nThis cell counts clips and speakers for each language and checks that validation contains only speakers with training examples.\n\n- The intersection of `train_hashes` and `val_hashes` checks exact waveform overlap across splits. A separate assertion checks that each retained sample ID is unique.\n\nOnce the split checks pass, inspect the character inventory before approving the tokenizer.",
++   "source": [
++    "### Verify the final train and validation split\n",
++    "\n",
++    "This cell counts clips and speakers for each language and checks that validation contains only speakers with training examples.\n",
++    "\n",
++    "- The intersection of `train_hashes` and `val_hashes` checks exact waveform overlap across splits. A separate assertion checks that each retained sample ID is unique.\n",
++    "\n",
++    "Once the split checks pass, inspect the character inventory before approving the tokenizer."
++   ],
+    "metadata": {},
+    "attachments": {}
+   },
+@@ -3148,7 +3186,15 @@
+   {
+    "id": "1b58cfe9",
+    "cell_type": "markdown",
+-   "source": "## 5 · Audit the corpus characters\n\nBuild a table of normalized Unicode characters observed during preparation, including each character's code point, Unicode name, count, and coverage by the base vocabulary.\n\n- `char_report()` reads the counts saved in the manifest. The filtered table shows the symbols to review for `EXTRA_CHARS`.\n\nUse the report to distinguish meaningful characters from markup or transcription errors. The next cell checks the approved vocabulary against this inventory.",
++   "source": [
++    "## 5 · Audit the corpus characters\n",
++    "\n",
++    "Build a table of normalized Unicode characters observed during preparation, including each character's code point, Unicode name, count, and coverage by the base vocabulary.\n",
++    "\n",
++    "- `char_report()` reads the counts saved in the manifest. The filtered table shows the symbols to review for `EXTRA_CHARS`.\n",
++    "\n",
++    "Use the report to distinguish meaningful characters from markup or transcription errors. The next cell checks the approved vocabulary against this inventory."
++   ],
+    "metadata": {}
+   },
+   {
+@@ -3182,7 +3228,15 @@
+   {
+    "id": "89b95e67-410e-4e85-ac4b-e79096fab648",
+    "cell_type": "markdown",
+-   "source": "### Approve vocabulary coverage and the prepared data\n\n`EXTRA_CHARS` extends the bilingual base vocabulary. The saved example includes `æ`. The assertion checks that every observed normalized character is in the resulting inventory.\n\n- `APPROVE_DATA` controls the handoff to run configuration. Review the split, exclusions, and character audit after changing the corpus or revision.\n\nWhen coverage passes and the dataset is approved, the next cell can write the experiment settings.",
++   "source": [
++    "### Approve vocabulary coverage and the prepared data\n",
++    "\n",
++    "`EXTRA_CHARS` extends the bilingual base vocabulary. The saved example includes `æ`. The assertion checks that every observed normalized character is in the resulting inventory.\n",
++    "\n",
++    "- `APPROVE_DATA` controls the handoff to run configuration. Review the split, exclusions, and character audit after changing the corpus or revision.\n",
++    "\n",
++    "When coverage passes and the dataset is approved, the next cell can write the experiment settings."
++   ],
+    "metadata": {},
+    "attachments": {}
+   },
+@@ -3426,7 +3480,11 @@
+   {
+    "id": "c56bfe01",
+    "cell_type": "markdown",
+-   "source": "## 8 · Load a trained checkpoint\n\nSet `RUN_DIR` to the current run or an extracted backup. The cell uses the backup's selected inference checkpoint when available, otherwise the best saved model or the latest complete checkpoint. Set `CHECKPOINT_OVERRIDE` to choose a specific file. Choose one of the listed speaker IDs for the language you want to synthesize.\n",
++   "source": [
++    "## 8 · Load a trained checkpoint\n",
++    "\n",
++    "Set `RUN_DIR` to the current run or an extracted backup. The cell uses the backup's selected inference checkpoint when available, otherwise the best saved model or the latest complete checkpoint. Set `CHECKPOINT_OVERRIDE` to choose a specific file. Choose one of the listed speaker IDs for the language you want to synthesize.\n"
++   ],
+    "metadata": {}
+   },
+   {
+@@ -3467,7 +3525,15 @@
+   {
+    "id": "81424442-ad78-443e-ba3b-f483a6aa74fc",
+    "cell_type": "markdown",
+-   "source": "### Synthesize Bengali and English samples\n\nThis cell uses one trained speaker per language to generate `test_bn.wav` and `test_en.wav` under `WORK`. It displays each WAV in the notebook for listening.\n\n- The speaker lookup reads the language component of each saved ID. Replace the text or select another listed speaker to try a different sample.\n\nListen to the clips before choosing a checkpoint for further use. The final cell can show what was transferred into a VCTK-initialized run.",
++   "source": [
++    "### Synthesize Bengali and English samples\n",
++    "\n",
++    "This cell uses one trained speaker per language to generate `test_bn.wav` and `test_en.wav` under `WORK`. It displays each WAV in the notebook for listening.\n",
++    "\n",
++    "- The speaker lookup reads the language component of each saved ID. Replace the text or select another listed speaker to try a different sample.\n",
++    "\n",
++    "Listen to the clips before choosing a checkpoint for further use. The final cell can show what was transferred into a VCTK-initialized run."
++   ],
+    "metadata": {},
+    "attachments": {}
+   },
+@@ -3484,7 +3550,15 @@
+   {
+    "id": "46f9e730",
+    "cell_type": "markdown",
+-   "source": "## 9 · Inspect transfer coverage and retain the run\n\nThe final cell reads `transfer_report.json` for a VCTK-initialized run. It counts loaded and skipped checkpoint tensors by module and summarizes the skip reasons. Run this cell when the report exists.\n\n- `loaded` and `skipped` are counters keyed by component, such as `flow`. The percentages describe checkpoint tensor coverage.\n\nBefore ending the Kaggle session, confirm that you saved or downloaded the ZIP from the backup cell. Keep the run artifacts private.",
++   "source": [
++    "## 9 · Inspect transfer coverage and retain the run\n",
++    "\n",
++    "The final cell reads `transfer_report.json` for a VCTK-initialized run. It counts loaded and skipped checkpoint tensors by module and summarizes the skip reasons. Run this cell when the report exists.\n",
++    "\n",
++    "- `loaded` and `skipped` are counters keyed by component, such as `flow`. The percentages describe checkpoint tensor coverage.\n",
++    "\n",
++    "Before ending the Kaggle session, confirm that you saved or downloaded the ZIP from the backup cell. Keep the run artifacts private."
++   ],
+    "metadata": {}
+   },
+   {
+diff --git a/requirements.txt b/03-model-training-pipeline/requirements.txt
+similarity index 80%
+rename from requirements.txt
+rename to 03-model-training-pipeline/requirements.txt
+index 38ac4d1..bfa42e3 100644
+--- a/requirements.txt
++++ b/03-model-training-pipeline/requirements.txt
+@@ -12,7 +12,3 @@ librosa==0.11.0
+ pyarrow==19.0.1
+ fsspec[http]==2025.3.0
+ PyYAML==6.0.3
+-fastapi==0.136.1
+-uvicorn==0.47.0
+-streamlit==1.57.0
+-requests==2.34.2
+diff --git a/03-model-training-pipeline/run_commands.md b/03-model-training-pipeline/run_commands.md
+new file mode 100644
+index 0000000..3a8213a
+--- /dev/null
++++ b/03-model-training-pipeline/run_commands.md
+@@ -0,0 +1,34 @@
++# Local training commands
++
++```text
++[Activate environment] → [Review data] → [Generate run spec] → [Launch in tmux]
++```
++
++1. From the repository root, activate the dedicated environment and check available GPUs.
++
++   ```bash
++   source .venv/bin/activate
++   nvidia-smi -L
++   ```
++
++2. Point `source/config/train.yml` under stage 3 at your prepared dataset, or run `python -m data_pipeline` to prepare one. Review its reports. Run `tmux new-session -s vits-next` from the repository root.
++
++3. Inside tmux, from the repository root, run:
++
++   ```bash
++   source .venv/bin/activate
++   SPEC_PATH="$(python -m source.config.run_spec --approve-data)" &&
++     python -m source.core.launch --spec "$SPEC_PATH" --gpus 0,1
++   ```
++
++   Use `--config /path/to/override.yml` on the run-spec command for a separate set of settings. Use `--gpus 0` after setting `gpu_ids` to `'0'` for a single-card fresh run.
++
++| Action | Command |
++| --- | --- |
++| Detach and keep training | Press `Ctrl+B`, then `D` |
++| Return to the training terminal | `tmux attach -t vits-next` |
++| Save and stop at an epoch boundary | Press `Ctrl+C` once and wait for the launcher confirmation |
++| Find the current output folder | Read `active_run.json` next to the printed spec |
++| Read worker logs | Open `trainer_0_log.txt` or `trainer_1_log.txt` in the run folder |
++
++For resume, set `init_mode: resume` and point `resume_dir` to the previous run. Generate a new spec. Verify that its new output directory is distinct from the run you are using as input. See the [training guide](README.md) for compatibility requirements.
+diff --git a/03-model-training-pipeline/scripts/sync_notebook.py b/03-model-training-pipeline/scripts/sync_notebook.py
+new file mode 100644
+index 0000000..1781f7a
+--- /dev/null
++++ b/03-model-training-pipeline/scripts/sync_notebook.py
+@@ -0,0 +1,53 @@
++"""Refresh the notebook's portable project from the numbered repository stages."""
++import json
++import re
++from pathlib import Path
++
++TRAINING = Path(__file__).resolve().parents[1]
++ROOT = TRAINING.parent
++DATA = ROOT / '02-data-preparation-pipeline'
++APP = ROOT / '05-vits-tts-app'
++NOTEBOOK = TRAINING / 'notebook/vits-training.ipynb'
++RELOCATED = {
++    '.gitignore': ROOT / '.gitignore',
++    'README.md': TRAINING / 'notebook/export-readme.md',
++    'source/adapters/api.py': APP / 'backend/main.py',
++    'source/pages/synthesize.py': APP / 'frontend/app.py',
++}
++
++
++def embedded_source(relative):
++    if relative == 'requirements.txt':
++        files = (TRAINING / relative, APP / 'backend/requirements.txt', APP / 'frontend/requirements.txt')
++        lines = [line for path in files for line in path.read_text(encoding='utf-8').splitlines()
++                 if line and not line.startswith('#')]
++        return '# Install PyTorch separately for CPU or CUDA.\n' + '\n'.join(dict.fromkeys(lines)) + '\n'
++    directory = DATA if relative.startswith('data_pipeline/') else TRAINING
++    path = RELOCATED.get(relative, directory / relative)
++    content = path.read_text(encoding='utf-8')
++    if relative == 'source/config/train.yml':
++        # The notebook emits a flat project on an independent filesystem.
++        content = re.sub(r'^data_root:.*$', 'data_root: data_pipeline/data', content, flags=re.M)
++        content = re.sub(r'^output_dir:.*$', 'output_dir: runs', content, flags=re.M)
++    return content
++
++
++def main():
++    notebook = json.loads(NOTEBOOK.read_text(encoding='utf-8'))
++    for cell in notebook['cells']:
++        files = cell.get('metadata', {}).get('vits_project_files')
++        if not files:
++            continue
++        lines = ['# Generated from repository files by scripts/sync_notebook.py.\n']
++        for relative in files:
++            content = embedded_source(relative)
++            literal = repr(content) if "'''" in content else "r'''" + content + "'''"
++            lines.append(f'write_project_file({relative!r}, {literal})\n\n')
++        cell['source'] = ''.join(lines).splitlines(keepends=True)
++        cell['execution_count'] = None
++        cell['outputs'] = []
++    NOTEBOOK.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/source/__init__.py b/03-model-training-pipeline/source/__init__.py
+similarity index 100%
+rename from source/__init__.py
+rename to 03-model-training-pipeline/source/__init__.py
+diff --git a/source/adapters/__init__.py b/03-model-training-pipeline/source/adapters/__init__.py
+similarity index 100%
+rename from source/adapters/__init__.py
+rename to 03-model-training-pipeline/source/adapters/__init__.py
+diff --git a/03-model-training-pipeline/source/adapters/api.py b/03-model-training-pipeline/source/adapters/api.py
+new file mode 100644
+index 0000000..a04e7a3
+--- /dev/null
++++ b/03-model-training-pipeline/source/adapters/api.py
+@@ -0,0 +1,4 @@
++"""Compatibility entry point for the original local FastAPI command."""
++from vits_tts_backend.main import app
++
++__all__ = ['app']
+diff --git a/source/adapters/wandb_logging.py b/03-model-training-pipeline/source/adapters/wandb_logging.py
+similarity index 100%
+rename from source/adapters/wandb_logging.py
+rename to 03-model-training-pipeline/source/adapters/wandb_logging.py
+diff --git a/source/config/__init__.py b/03-model-training-pipeline/source/config/__init__.py
+similarity index 100%
+rename from source/config/__init__.py
+rename to 03-model-training-pipeline/source/config/__init__.py
+diff --git a/source/config/run_spec.py b/03-model-training-pipeline/source/config/run_spec.py
+similarity index 100%
+rename from source/config/run_spec.py
+rename to 03-model-training-pipeline/source/config/run_spec.py
+diff --git a/source/config/settings.py b/03-model-training-pipeline/source/config/settings.py
+similarity index 94%
+rename from source/config/settings.py
+rename to 03-model-training-pipeline/source/config/settings.py
+index c6282ca..837d9b6 100644
+--- a/source/config/settings.py
++++ b/03-model-training-pipeline/source/config/settings.py
+@@ -3,6 +3,7 @@ from pathlib import Path
+ 
+ import yaml
+ 
++# In an editable install this is stage 3. Notebook exports use their flat root.
+ PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ DEFAULT_CONFIG = Path(__file__).with_name('train.yml')
+ 
+diff --git a/source/config/train.yml b/03-model-training-pipeline/source/config/train.yml
+similarity index 90%
+rename from source/config/train.yml
+rename to 03-model-training-pipeline/source/config/train.yml
+index a3829a4..de5ae1d 100644
+--- a/source/config/train.yml
++++ b/03-model-training-pipeline/source/config/train.yml
+@@ -1,4 +1,4 @@
+-data_root: data_pipeline/data
++data_root: ../02-data-preparation-pipeline/data_pipeline/data
+ output_dir: runs
+ local_dirs: {}
+ revisions: {}
+diff --git a/source/core/__init__.py b/03-model-training-pipeline/source/core/__init__.py
+similarity index 100%
+rename from source/core/__init__.py
+rename to 03-model-training-pipeline/source/core/__init__.py
+diff --git a/source/core/inference.py b/03-model-training-pipeline/source/core/inference.py
+similarity index 100%
+rename from source/core/inference.py
+rename to 03-model-training-pipeline/source/core/inference.py
+diff --git a/source/core/launch.py b/03-model-training-pipeline/source/core/launch.py
+similarity index 100%
+rename from source/core/launch.py
+rename to 03-model-training-pipeline/source/core/launch.py
+diff --git a/source/core/model.py b/03-model-training-pipeline/source/core/model.py
+similarity index 100%
+rename from source/core/model.py
+rename to 03-model-training-pipeline/source/core/model.py
+diff --git a/source/core/train_vits.py b/03-model-training-pipeline/source/core/train_vits.py
+similarity index 100%
+rename from source/core/train_vits.py
+rename to 03-model-training-pipeline/source/core/train_vits.py
+diff --git a/source/core/training_session.py b/03-model-training-pipeline/source/core/training_session.py
+similarity index 100%
+rename from source/core/training_session.py
+rename to 03-model-training-pipeline/source/core/training_session.py
+diff --git a/tests/__init__.py b/03-model-training-pipeline/tests/__init__.py
+similarity index 100%
+rename from tests/__init__.py
+rename to 03-model-training-pipeline/tests/__init__.py
+diff --git a/tests/test_entry_points.py b/03-model-training-pipeline/tests/test_entry_points.py
+similarity index 100%
+rename from tests/test_entry_points.py
+rename to 03-model-training-pipeline/tests/test_entry_points.py
+diff --git a/tests/test_pipeline.py b/03-model-training-pipeline/tests/test_pipeline.py
+similarity index 100%
+rename from tests/test_pipeline.py
+rename to 03-model-training-pipeline/tests/test_pipeline.py
+diff --git a/tests/test_training.py b/03-model-training-pipeline/tests/test_training.py
+similarity index 100%
+rename from tests/test_training.py
+rename to 03-model-training-pipeline/tests/test_training.py
+diff --git a/04-model-optimization/README.md b/04-model-optimization/README.md
+new file mode 100644
+index 0000000..117d058
+--- /dev/null
++++ b/04-model-optimization/README.md
+@@ -0,0 +1,20 @@
++# Evaluation and model optimization
++
++This stage defines the evaluation protocol for future experiments. Performance and speech-quality results are pending.
++
++```text
++[Measure baseline] → [Find bottleneck] → [Change one setting]
++        ↑                                     ↓
++[Keep or reject the change] ← [Check quality and performance]
++```
++
++| Directory | What belongs here |
++| --- | --- |
++| `benchmarks/` | Reproducible benchmark configuration and a description of the held-out input set. |
++| `experiments/` | One change per experiment, the reference checkpoint, and the exact runtime environment. |
++| `results/` | Aggregated measurements and evaluation reports approved for sharing. |
++
++1. Record checkpoint, device, software versions, input lengths, languages, speakers, warmup, and measurement repetitions.
++2. Measure CPU and GPU inference, including first request and warm request latency, median and P95, peak RAM/VRAM, throughput at controlled concurrency, and real-time factor (synthesis seconds divided by generated audio seconds).
++3. Compare candidate changes such as FP16, compilation, ONNX export, or quantization one at a time. Check Bengali and English pronunciation with CER/WER and evaluate speaker similarity and listener-rated naturalness where feasible.
++4. Accept a change when it meets predeclared performance and quality thresholds on the same evaluation set. Record deviations, failures, and reproducible commands.
+diff --git a/04-model-optimization/benchmarks/.gitkeep b/04-model-optimization/benchmarks/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/04-model-optimization/experiments/.gitkeep b/04-model-optimization/experiments/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/04-model-optimization/results/.gitkeep b/04-model-optimization/results/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/05-vits-tts-app/.env.example b/05-vits-tts-app/.env.example
+new file mode 100644
+index 0000000..35cfbff
+--- /dev/null
++++ b/05-vits-tts-app/.env.example
+@@ -0,0 +1,7 @@
++# Set an absolute path on the Docker host. The directory is mounted read-only.
++VITS_MODEL_DIR=/absolute/path/to/completed/run
++VITS_CHECKPOINT=best_model.pth
++VITS_API_PORT=8000
++VITS_UI_PORT=8501
++# Used by the optional GPU override.
++VITS_GPU_ID=0
+diff --git a/05-vits-tts-app/README.md b/05-vits-tts-app/README.md
+new file mode 100644
+index 0000000..cd2af18
+--- /dev/null
++++ b/05-vits-tts-app/README.md
+@@ -0,0 +1,68 @@
++# VITS TTS application
++
++Streamlit collects text and speaker choices, then calls FastAPI for the generated WAV. The backend loads the VITS model once and reads the same model construction and inference code used by the training package.
++
++```text
++[Language, speaker, text] → [Streamlit] → [FastAPI] → [Shared VITS inference] → [WAV]
++```
++
++## Model bundle
++
++Obtain a completed run from your own training or an existing run backup. Keep `config.json`, `speaker_map.json`, `language_map.json`, `vocabulary.json`, and the selected checkpoint together. The backend requires these artifacts and uses its own temporary files for synthesis. The bundle can be mounted read-only.
++
++| Endpoint | Purpose |
++| --- | --- |
++| `GET /health` | Reports readiness after model initialization. |
++| `GET /metadata` | Lists available speakers by language and the audio sample rate. |
++| `POST /synthesize` | Accepts `text`, `language`, and `speaker` and returns WAV audio. Input is limited to 1,000 characters. |
++
++One request runs through the model at a time. Other synthesis requests receive HTTP 503 while it is busy. Invalid input returns HTTP 422.
++
++## Local CPU app
++
++From the repository root, create or activate a dedicated environment, then install:
++
++```bash
++python -m pip install --index-url https://download.pytorch.org/whl/cpu \
++  torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0
++python -m pip install -r 05-vits-tts-app/backend/requirements.txt \
++  -r 05-vits-tts-app/frontend/requirements.txt
++python -m pip install -e .
++```
++
++Start the backend with the directory and checkpoint filename for your saved model:
++
++```bash
++VITS_RUN_DIR=/absolute/path/to/completed/run VITS_CHECKPOINT=best_model.pth \
++  python -m uvicorn vits_tts_backend.main:app --host 127.0.0.1 --port 8000
++```
++
++In a second terminal with that environment active:
++
++```bash
++python -m streamlit run 05-vits-tts-app/frontend/app.py --server.address 127.0.0.1
++```
++
++Open [Streamlit](http://127.0.0.1:8501). The default `VITS_API_URL` is `http://127.0.0.1:8000`. Change it in the frontend's environment if the backend uses a different address. For local GPU inference, use CUDA PyTorch wheels and `VITS_DEVICE=cuda:0` with an available GPU.
++
++## Docker Compose
++
++From the repository root, copy the example into a local config and set `VITS_MODEL_DIR` to an absolute path on the Docker host. The mounted files need read permissions for container UID 10001.
++
++```bash
++cp 05-vits-tts-app/.env.example 05-vits-tts-app/.env
++docker compose --env-file 05-vits-tts-app/.env -f 05-vits-tts-app/docker-compose.yml config --quiet
++docker compose --env-file 05-vits-tts-app/.env -f 05-vits-tts-app/docker-compose.yml up --build
++```
++
++Compose mounts the model bundle read-only and publishes the UI and API to loopback. Both builds use the repository root as their context. The build context allowlist admits the required source, app, and packaging files. Docker configuration was validated separately from container execution.
++
++For NVIDIA deployment, install a CUDA 12.4-compatible host driver and the NVIDIA Container Toolkit. Set `VITS_GPU_ID` to a dedicated host device and layer the GPU override over the same Compose file:
++
++```bash
++docker compose --env-file 05-vits-tts-app/.env \
++  -f 05-vits-tts-app/docker-compose.yml \
++  -f 05-vits-tts-app/docker-compose.gpu.yml up --build
++```
++
++The override builds with CUDA PyTorch wheels and exposes the selected GPU to FastAPI as `cuda:0`. [Docker GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/)
+diff --git a/05-vits-tts-app/backend/Dockerfile b/05-vits-tts-app/backend/Dockerfile
+new file mode 100644
+index 0000000..79c74bb
+--- /dev/null
++++ b/05-vits-tts-app/backend/Dockerfile
+@@ -0,0 +1,24 @@
++FROM python:3.13-slim
++
++ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
++ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
++WORKDIR /app
++
++COPY 05-vits-tts-app/backend/requirements.txt /tmp/backend-requirements.txt
++RUN apt-get update \
++    && apt-get install -y --no-install-recommends libsndfile1 \
++    && rm -rf /var/lib/apt/lists/* \
++    && python -m pip install --no-cache-dir --index-url "${TORCH_INDEX_URL}" \
++        torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0 \
++    && python -m pip install --no-cache-dir -r /tmp/backend-requirements.txt
++
++COPY pyproject.toml ./
++COPY 02-data-preparation-pipeline/data_pipeline/*.py ./02-data-preparation-pipeline/data_pipeline/
++COPY 03-model-training-pipeline/source/ ./03-model-training-pipeline/source/
++COPY 05-vits-tts-app/backend/*.py ./05-vits-tts-app/backend/
++RUN python -m pip install --no-cache-dir --no-deps . \
++    && useradd --create-home --uid 10001 app
++
++USER app
++EXPOSE 8000
++CMD ["python", "-m", "uvicorn", "vits_tts_backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+diff --git a/05-vits-tts-app/backend/__init__.py b/05-vits-tts-app/backend/__init__.py
+new file mode 100644
+index 0000000..2ca8ace
+--- /dev/null
++++ b/05-vits-tts-app/backend/__init__.py
+@@ -0,0 +1 @@
++"""HTTP entry point for VITS inference."""
+diff --git a/source/adapters/api.py b/05-vits-tts-app/backend/main.py
+similarity index 100%
+rename from source/adapters/api.py
+rename to 05-vits-tts-app/backend/main.py
+diff --git a/05-vits-tts-app/backend/requirements.txt b/05-vits-tts-app/backend/requirements.txt
+new file mode 100644
+index 0000000..b118b1c
+--- /dev/null
++++ b/05-vits-tts-app/backend/requirements.txt
+@@ -0,0 +1,12 @@
++# Install the PyTorch wheels for the selected device separately.
++coqui-tts==0.27.5
++coqui-tts-trainer==0.3.1
++coqpit-config==0.2.2
++transformers==4.57.3
++huggingface-hub==0.36.0
++numpy==2.2.6
++scipy==1.14.1
++soundfile==0.13.1
++librosa==0.11.0
++fastapi==0.136.1
++uvicorn==0.47.0
+diff --git a/05-vits-tts-app/docker-compose.gpu.yml b/05-vits-tts-app/docker-compose.gpu.yml
+new file mode 100644
+index 0000000..66e8876
+--- /dev/null
++++ b/05-vits-tts-app/docker-compose.gpu.yml
+@@ -0,0 +1,14 @@
++services:
++  backend:
++    build:
++      args:
++        TORCH_INDEX_URL: https://download.pytorch.org/whl/cu124
++    environment:
++      VITS_DEVICE: cuda:0
++    deploy:
++      resources:
++        reservations:
++          devices:
++            - driver: nvidia
++              device_ids: ["${VITS_GPU_ID:-0}"]
++              capabilities: [gpu]
+diff --git a/05-vits-tts-app/docker-compose.yml b/05-vits-tts-app/docker-compose.yml
+new file mode 100644
+index 0000000..a94911e
+--- /dev/null
++++ b/05-vits-tts-app/docker-compose.yml
+@@ -0,0 +1,36 @@
++services:
++  backend:
++    build:
++      context: ..
++      dockerfile: 05-vits-tts-app/backend/Dockerfile
++    environment:
++      VITS_RUN_DIR: /model
++      VITS_CHECKPOINT: "${VITS_CHECKPOINT:-best_model.pth}"
++      VITS_DEVICE: cpu
++    volumes:
++      - type: bind
++        source: "${VITS_MODEL_DIR:?Set VITS_MODEL_DIR to a completed run directory}"
++        target: /model
++        read_only: true
++        bind:
++          create_host_path: false
++    ports:
++      - "127.0.0.1:${VITS_API_PORT:-8000}:8000"
++    healthcheck:
++      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
++      interval: 10s
++      timeout: 5s
++      start_period: 60s
++      retries: 5
++
++  frontend:
++    build:
++      context: ..
++      dockerfile: 05-vits-tts-app/frontend/Dockerfile
++    depends_on:
++      backend:
++        condition: service_healthy
++    environment:
++      VITS_API_URL: http://backend:8000
++    ports:
++      - "127.0.0.1:${VITS_UI_PORT:-8501}:8501"
+diff --git a/05-vits-tts-app/frontend/Dockerfile b/05-vits-tts-app/frontend/Dockerfile
+new file mode 100644
+index 0000000..955ef84
+--- /dev/null
++++ b/05-vits-tts-app/frontend/Dockerfile
+@@ -0,0 +1,13 @@
++FROM python:3.13-slim
++
++ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
++WORKDIR /app
++
++COPY 05-vits-tts-app/frontend/requirements.txt .
++RUN python -m pip install --no-cache-dir -r requirements.txt \
++    && useradd --create-home --uid 10001 app
++COPY 05-vits-tts-app/frontend/app.py .
++
++USER app
++EXPOSE 8501
++CMD ["python", "-m", "streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
+diff --git a/source/pages/synthesize.py b/05-vits-tts-app/frontend/app.py
+similarity index 100%
+rename from source/pages/synthesize.py
+rename to 05-vits-tts-app/frontend/app.py
+diff --git a/05-vits-tts-app/frontend/requirements.txt b/05-vits-tts-app/frontend/requirements.txt
+new file mode 100644
+index 0000000..41fd150
+--- /dev/null
++++ b/05-vits-tts-app/frontend/requirements.txt
+@@ -0,0 +1,2 @@
++streamlit==1.57.0
++requests==2.34.2
+diff --git a/AGENTS.md b/AGENTS.md
+index de074c9..bd424fd 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -2,32 +2,30 @@
+ 
+ ## Project Structure
+ 
+-The repository packages implement the Bengali and English multi-speaker Coqui VITS workflow. Edit the packages directly, then run `python scripts/sync_notebook.py` to refresh their copies in `vits-training.ipynb`.
+-
+ | Path | Responsibility |
+ | --- | --- |
+-| `data_pipeline/` | Prepare WAVs and manifests, normalize text, and audit splits. |
+-| `source/core/` | Launch training, resume checkpoints, and run inference. |
+-| `source/config/` | Store editable training defaults and build JSON run specs. |
+-| `source/adapters/`, `source/pages/` | Serve FastAPI, forward optional W&B metrics, and present Streamlit. |
+-| `tests/` | Check data preparation, training state, and package entry points. |
++| `01-model-architecture-analysis/` | Research references, diagrams, and training design notes. |
++| `02-data-preparation-pipeline/data_pipeline/` | Prepare and audit audio, manifests, and vocabulary. |
++| `03-model-training-pipeline/` | Shared model, launcher, training config, notebook, and tests. |
++| `04-model-optimization/` | Evaluation protocol and future results. |
++| `05-vits-tts-app/` | FastAPI, Streamlit, and Docker configuration. |
+ 
+-The packaged workflow defaults to `data/prepared/` for data and `runs/` for checkpoints. Notebook generation uses `.vits_project/` locally or `/kaggle/working/vits_project/` on Kaggle.
++Set up the dependencies described in `README.md`, then install the repository with `python -m pip install -e .`. Edit the Python modules directly. Run `python 03-model-training-pipeline/scripts/sync_notebook.py` to refresh the standalone notebook.
+ 
+ ## Development and Validation
+ 
+-Open the notebook in Kaggle with the T4 × 2 accelerator and Internet enabled or use the local `vits` Conda environment. Run through cell 22 to create project files. Continue through the GPU and data preflight to train, or use the package commands in `README.md`.
+-
+ ```text
+-[Setup] → [Preflight] → [Prepare and audit data] → [Smoke train] → [Listen]
++[Prepare and audit data] → [Generate a run spec] → [Train] → [Serve a saved checkpoint]
+ ```
+ 
+-- From the project root, run `python -m unittest discover -s tests` to rerun the CPU tests.
+-- Use the notebook’s two-GPU smoke procedure to check that two additional epochs take a saved run from step 20 to 40. Listen to one Bengali and one English sample after inference changes.
++- Run `python -m unittest discover -s 03-model-training-pipeline/tests` from the repository root.
++- In Kaggle, use the notebook with Internet and a CUDA accelerator. Run through cell 22 to create files. Enable training setup and continue only in an available GPU environment.
++- Use the two-GPU smoke procedure to check that two additional epochs take a saved run from step 20 to 40. Listen to one Bengali and one English sample after inference changes.
++- Keep generated data and run directories out of Git. Preserve running jobs, active artifacts, and uncommitted work during migrations.
+ 
+ ## Coding Style and Tests
+ 
+-Use four-space indentation, `snake_case` for functions and variables, `PascalCase` for classes, and `UPPER_CASE` for constants. Keep Markdown instructions next to the affected cells. Add pipeline regression cases as `test_*` methods in `PipelineTests`. Use synthetic fixtures for changes to normalization, audio decoding, speaker IDs, or split isolation.
++Use four-space indentation, `snake_case` for functions and variables, `PascalCase` for classes, and `UPPER_CASE` for constants. Keep notebook instructions next to affected cells and update the relevant stage guide. Add pipeline regression cases as `test_*` methods in `PipelineTests`. Use synthetic fixtures for changes to normalization, audio decoding, speaker IDs, or split isolation.
+ 
+ ## Commits and Pull Requests
+ 
+@@ -35,4 +33,4 @@ Use short, imperative commit subjects. In pull requests, identify the affected n
+ 
+ ## Data and Secrets
+ 
+-Store `HF_TOKEN` and `WANDB_API_KEY` in Kaggle Secrets as needed. Clear outputs containing private data before sharing the notebook. Keep private recordings, transcripts, manifests, and checkpoints out of Git.
++Use a private local credential file or Kaggle Secrets for `HF_TOKEN` and `WANDB_API_KEY` as appropriate. Clear outputs containing private data before sharing the notebook. Keep private recordings, transcripts, manifests, and checkpoints out of Git.
+diff --git a/README.md b/README.md
+index 576eadb..5007b51 100644
+--- a/README.md
++++ b/README.md
+@@ -2,9 +2,9 @@
+ 
+ **An end-to-end, multi-speaker text-to-speech system using VITS, developed for Bengali and English speech synthesis.**
+ 
+-`Python` · `PyTorch` · `Coqui TTS` · `FastAPI` · `Streamlit` · `Docker (Planned)`
++`Python` · `PyTorch` · `Coqui TTS` · `FastAPI` · `Streamlit` · `Docker Compose`
+ 
+-> **Project status:** Model training in progress. Speech quality evaluation, inference optimization and containerized deployment are pending.
++> **Project status:** Model training is in progress. The synthesis app and Compose configuration are available. Speech quality evaluation, inference benchmarks, and container runtime validation are pending.
+ 
+ ## Project Overview
+ 
+@@ -12,7 +12,7 @@ This project focuses on developing a bilingual, multi-speaker Text-to-Speech (TT
+ 
+ The project covers the complete machine learning lifecycle, including architecture research, dataset preparation, transfer learning, distributed model training, performance evaluation, optimization and application deployment.
+ 
+-The primary objective is to generate intelligible, natural Bengali and English speech through a single language-conditioned and speaker-conditioned model.
++The primary objective is to generate intelligible, natural Bengali and English speech through a single language-conditioned and speaker-conditioned model. A bilingual system serves readers and speakers who use both languages across educational, accessibility, and application workflows. VITS was selected for end-to-end waveform generation, learned alignment, and support for conditioning in the existing Coqui implementation.
+ 
+ ### Project Highlights
+ 
+@@ -21,56 +21,41 @@ The primary objective is to generate intelligible, natural Bengali and English s
+ | Architecture | VITS |
+ | Framework | Coqui TTS / PyTorch |
+ | Languages | Bengali and English |
+-| Training dataset | 68.49 hours |
++| Prepared dataset | 68.49 hours across training and validation |
+ | Usable audio samples | 75,342 |
+ | Dataset speakers | 195 |
+-| Model parameters | Approximately 86.63 million |
++| Model parameters | 86,627,044 in the recorded training run |
+ | Audio sampling rate | 22,050 Hz |
+ | Tokenization | Character-based |
+-| Initialization | Pretrained acoustic weight transfer |
++| Conditioning | 256-dimensional speaker and 4-dimensional language embeddings |
++| Pretrained base | `tts-hub/vits-en-vctk` |
++| Acoustic transfer | 31,979,008 of 86,627,044 state elements (36.92%) |
+ | Distributed training | Multi-GPU DDP |
+ | Backend | FastAPI |
+ | Frontend | Streamlit |
+ 
+-Dataset and model statistics are based on the documented training configuration.
++The dataset report, trainer log, and transfer report support these values. The transfer report recorded 100% tensor and element coverage in the posterior encoder, flow, and waveform decoder. State-element coverage measures the transferred state dictionary. The parameter count comes from the trainer log.
+ 
+ ## System Architecture
+ 
+ ```text
+-Bengali & English Datasets
+-            |
+-            v
+-     Data Preparation
+-            |
+-            v
+-   Bilingual VITS Training
+-            |
+-            v
+-     Model Checkpoints
+-            |
+-            v
+- Evaluation & Optimization
+-            |
+-            v
+-      Inference Engine
+-            |
+-            v
+-        FastAPI
+-            |
+-            v
+-     User Application
++[Private Bengali and English data] → [Prepare and audit] → [Train VITS]
++                                                               ↓
++[Streamlit] ↔ [FastAPI] → [Shared inference] ← [Checkpoint and metadata]
++                                                       ↓
++                                             [Evaluation planned]
+ ```
+ 
+ ## Project Structure
+ 
+ | Directory | Description |
+ |---|---|
+-| `01-model-architecture-analysis/` | Research papers, architecture studies and technical documentation. |
+-| `02-data-preparation-pipeline/` | Dataset acquisition, validation, preprocessing and data preparation. |
+-| `03-model-training-pipeline/` | Model architecture, training configuration, notebooks, distributed training and tests. |
+-| `04-model-optimization/` | Model evaluation, optimization experiments and inference benchmarks. |
+-| `05-vits-tts-app/` | Backend, frontend and application deployment. |
+-| `assets/` | Audio demonstrations, training curves and application screenshots. |
++| [`01-model-architecture-analysis/`](01-model-architecture-analysis/README.md) | Research papers, architecture studies and technical documentation. |
++| [`02-data-preparation-pipeline/`](02-data-preparation-pipeline/README.md) | Dataset acquisition, validation, preprocessing and data preparation. |
++| [`03-model-training-pipeline/`](03-model-training-pipeline/README.md) | Model architecture, training configuration, notebooks, distributed training and tests. |
++| [`04-model-optimization/`](04-model-optimization/README.md) | Model evaluation, optimization experiments and inference benchmarks. |
++| [`05-vits-tts-app/`](05-vits-tts-app/README.md) | Backend, frontend and application deployment. |
++| [`assets/`](assets/README.md) | Audio demonstrations, training curves and application screenshots. |
+ 
+ ## Dataset
+ 
+@@ -78,6 +63,7 @@ The model uses prepared Bengali and English speech datasets hosted on Hugging Fa
+ 
+ | Metric | Bengali | English | Total |
+ |---|---:|---:|---:|
++| Original samples | 47,018 | 28,561 | 75,579 |
+ | Training samples | 45,966 | 27,891 | 73,857 |
+ | Validation samples | 939 | 546 | 1,485 |
+ | Usable samples | 46,905 | 28,437 | 75,342 |
+@@ -86,7 +72,7 @@ The model uses prepared Bengali and English speech datasets hosted on Hugging Fa
+ 
+ The preparation pipeline includes audio validation, resampling, duplicate detection, speaker-aware splitting and character vocabulary auditing.
+ 
+-Access to the private source datasets requires appropriate Hugging Face permissions.
++Access to the private source datasets requires appropriate Hugging Face permissions. Compatible prepared data can be reused by configuring its existing path. [Data preparation guide](02-data-preparation-pipeline/README.md)
+ 
+ ## Features
+ 
+@@ -115,12 +101,12 @@ Access to the private source datasets requires appropriate Hugging Face permissi
+ 
+ - Comprehensive speech quality evaluation.
+ - Inference latency and throughput optimization.
+-- Containerized application deployment.
++- Validation of the CPU and GPU container builds and startup.
+ - Production load testing.
+ 
+ ## Model Performance
+ 
+-Model training is currently in progress. Final performance metrics will be published after evaluation using held-out speech and text.
++Model training is in progress. The table tracks planned evaluation on held-out speech and text. CPU unit tests cover preprocessing and training-state behavior. An in-process CPU check exercised the app with a synthetic checkpoint. Speech quality remains to be evaluated on a trained checkpoint.
+ 
+ | Metric | Bengali | English |
+ |---|---|---|
+@@ -158,19 +144,24 @@ Training and validation loss curves, alignment visualizations and checkpoint com
+ - Hugging Face access token for private datasets.
+ - A trained model checkpoint for inference.
+ 
+-### Setup
++### Environment setup
+ 
+-Clone the repository and select the `vits` branch.
++Copy the clone URL from the repository you have access to and set it as `REPOSITORY_URL`. The target branch is `vits`.
+ 
+-Install the dependencies documented in the training pipeline.
++```bash
++git clone --branch vits "$REPOSITORY_URL" Vits-TTS
++cd Vits-TTS
++python -m venv .venv
++source .venv/bin/activate
++```
+ 
+-Configure dataset credentials through environment variables or a local `.env` file. Never commit credentials to the repository.
++Follow the device-specific PyTorch and package installation steps for [training](03-model-training-pipeline/README.md#environment-setup) or for the [app](05-vits-tts-app/README.md#local-cpu-app). The project uses an editable install for local development. Set private data credentials through `HF_TOKEN` or a local `.env` file.
+ 
+ ### Preparing the Dataset
+ 
+ The data preparation pipeline downloads or reads the source datasets, validates audio, creates train and validation splits, and generates the dataset manifest and vocabulary audit.
+ 
+-Refer to `02-data-preparation-pipeline/README.md` for configuration and execution instructions.
++Run `python -m data_pipeline` after setting up the environment and sources. For the schema, split policy, and generated files, see the [data guide](02-data-preparation-pipeline/README.md).
+ 
+ ### Training the Model
+ 
+@@ -178,7 +169,7 @@ The training pipeline supports training from scratch, pretrained weight transfer
+ 
+ Training parameters are managed through YAML configuration.
+ 
+-Refer to `03-model-training-pipeline/README.md` for local GPU training, Kaggle training, checkpoint management and notebook instructions.
++See the [training guide](03-model-training-pipeline/README.md) for local GPU and Kaggle setup, or the [tmux commands](03-model-training-pipeline/run_commands.md) to launch an existing prepared dataset.
+ 
+ ## Running the Text-to-Speech Application
+ 
+@@ -192,9 +183,7 @@ A compatible model checkpoint, model configuration, vocabulary and speaker/langu
+ 
+ The application allows users to select a language and speaker, enter text, generate speech, listen to the output and download the resulting WAV file.
+ 
+-Application setup and execution instructions will be maintained in `05-vits-tts-app/README.md` after repository migration.
+-
+-Docker Compose deployment instructions will be added once containerization is implemented and tested.
++Use a completed local training run or a restored backup as the model bundle. Start FastAPI and Streamlit locally, or use the read-only model mount with Docker Compose. [Application guide](05-vits-tts-app/README.md)
+ 
+ ## Model Optimization
+ 
+@@ -207,11 +196,11 @@ Model optimization will focus on:
+ - Audio quality preservation.
+ - Performance under concurrent requests.
+ 
+-Optimization techniques will be evaluated against the original trained model before adoption.
++Optimization techniques will be evaluated against a fixed checkpoint and held-out suite before adoption. [Evaluation methodology](04-model-optimization/README.md)
+ 
+ ## Research and References
+ 
+-- [VITS — Conditional Variational Autoencoder with Adversarial Learning for End-to-End Text-to-Speech](https://arxiv.org/abs/2106.06103)
++- [VITS paper, ICML 2021](https://proceedings.mlr.press/v139/kim21f.html)
+ - [Official VITS Implementation](https://github.com/jaywalnut310/vits)
+ - [Coqui TTS](https://github.com/idiap/coqui-ai-TTS)
+ 
+@@ -227,4 +216,4 @@ Optimization techniques will be evaluated against the original trained model bef
+ 
+ For technical questions, suggestions or collaboration, open a GitHub issue.
+ 
+-GitHub: [RizoanHossainRishad](https://github.com/RizoanHossainRishad)
+\ No newline at end of file
++GitHub: [RizoanHossainRishad](https://github.com/RizoanHossainRishad)
+diff --git a/assets/README.md b/assets/README.md
+new file mode 100644
+index 0000000..e4309be
+--- /dev/null
++++ b/assets/README.md
+@@ -0,0 +1,3 @@
++# Project media
++
++Add publication-approved Bengali and English generated comparisons under `audio-samples/`, training figures under `training-curves/`, and application images under `screenshots/`. Record the checkpoint and evaluation conditions when adding results. Private recordings and runtime artifacts belong in local storage.
+diff --git a/assets/audio-samples/bengali/.gitkeep b/assets/audio-samples/bengali/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/assets/audio-samples/english/.gitkeep b/assets/audio-samples/english/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/assets/screenshots/.gitkeep b/assets/screenshots/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/assets/training-curves/.gitkeep b/assets/training-curves/.gitkeep
+new file mode 100644
+index 0000000..e69de29
+diff --git a/pyproject.toml b/pyproject.toml
+new file mode 100644
+index 0000000..c7bdd93
+--- /dev/null
++++ b/pyproject.toml
+@@ -0,0 +1,27 @@
++[build-system]
++requires = ["setuptools>=64", "wheel"]
++build-backend = "setuptools.build_meta"
++
++[project]
++name = "bilingual-vits-tts"
++version = "0.1.0"
++description = "Bengali and English VITS training and inference"
++requires-python = ">=3.10"
++
++[tool.setuptools]
++packages = [
++    "data_pipeline",
++    "source",
++    "source.adapters",
++    "source.config",
++    "source.core",
++    "vits_tts_backend",
++]
++
++[tool.setuptools.package-dir]
++data_pipeline = "02-data-preparation-pipeline/data_pipeline"
++source = "03-model-training-pipeline/source"
++vits_tts_backend = "05-vits-tts-app/backend"
++
++[tool.setuptools.package-data]
++"source.config" = ["train.yml"]
+diff --git a/run_commands.md b/run_commands.md
+deleted file mode 100644
+index 7637376..0000000
+--- a/run_commands.md
++++ /dev/null
+@@ -1,49 +0,0 @@
+-# Run VITS Training Locally
+-
+-```text
+-[Notebook writes run_spec.json] → [tmux starts two GPU workers] → [Run folder stores config and checkpoints]
+-```
+-
+-## Launch in tmux
+-
+-1. In your GPU terminal, open the repo and confirm that GPUs `0` and `1` are listed.
+-
+-   ```bash
+-   cd /mnt/newworkspace/rizoan/Vits-TTS
+-   nvidia-smi -L
+-   ```
+-
+-2. Create a tmux session. If `vits` already exists, run `tmux attach -t vits` to check the existing session first.
+-
+-   ```bash
+-   tmux new-session -s vits
+-   ```
+-
+-3. Inside tmux, run the launcher in the foreground. This command uses the existing full transfer run spec for 10 epochs at 500 steps per epoch. After generating a new spec, use the new path printed by `print(SPEC_PATH)`. Skip the notebook's launch cell when using tmux.
+-
+-   ```bash
+-   /mnt/newworkspace/rizoan/.conda/envs/vits/bin/python .vits/launch.py \
+-     --spec .vits/experiments/d3072afe71db/run_spec.json \
+-     --gpus 0,1
+-   ```
+-
+-| Action | Command or shortcut |
+-| --- | --- |
+-| Leave training running | Press `Ctrl+B`, then `D` |
+-| Reopen the training terminal | `tmux attach -t vits` |
+-| Save and stop at the end of the current epoch | Press `Ctrl+C` once in the training pane, then wait for confirmation |
+-| Read the worker logs | Open `trainer_0_log.txt` or `trainer_1_log.txt` in the run folder |
+-
+-Each launch creates a new folder under `.vits/runs/`. Find its path in the spec's neighboring `active_run.json`. To continue from a saved training checkpoint, set `INIT_MODE = 'resume'` and point `RESUME_DIR` to the previous run folder in notebook section 6. Generate a new spec before launching.
+-
+-## Where to configure training
+-
+-| What you want to change or inspect | Where to look |
+-| --- | --- |
+-| Epochs, steps per epoch, batch size, learning rates, GPU IDs, or resume options | Edit the code cell under **6 · Choose initialization and write the run spec** in [vits-training.ipynb](vits-training.ipynb) and rerun it. |
+-| Paths, dataset sources, or W&B settings | Edit **2 · Configure paths, source data, and tracking** in the notebook. |
+-| Model and audio defaults | Edit `make_config()` in the notebook cell that writes `train_vits.py`, then rerun that cell. |
+-| Settings passed to the launcher | Inspect `.vits/experiments/d3072afe71db/run_spec.json` or your current `SPEC_PATH`. |
+-| Effective Coqui configuration for a run | Inspect `.vits/runs/<run-folder>/config.json`. The existing run folder is `vits_full_d3072afe71db-723e323c85d6`. |
+-
+-For private dataset preparation, store `HF_TOKEN` in `~/.config/vits/.env` or set `VITS_ENV_FILE` to your preferred `.env` path before starting the notebook. Keep the `.env` file out of Git.
+diff --git a/scripts/sync_notebook.py b/scripts/sync_notebook.py
+deleted file mode 100644
+index fce2b76..0000000
+--- a/scripts/sync_notebook.py
++++ /dev/null
+@@ -1,27 +0,0 @@
+-"""Refresh the notebook's project-writing cells from the repository files."""
+-import json
+-from pathlib import Path
+-
+-ROOT = Path(__file__).resolve().parents[1]
+-NOTEBOOK = ROOT / 'vits-training.ipynb'
+-
+-
+-def main():
+-    notebook = json.loads(NOTEBOOK.read_text(encoding='utf-8'))
+-    for cell in notebook['cells']:
+-        files = cell.get('metadata', {}).get('vits_project_files')
+-        if not files:
+-            continue
+-        lines = ['# Generated from repository files by scripts/sync_notebook.py.\n']
+-        for relative in files:
+-            content = (ROOT / relative).read_text(encoding='utf-8')
+-            literal = repr(content) if "'''" in content else "r'''" + content + "'''"
+-            lines.append(f'write_project_file({relative!r}, {literal})\n\n')
+-        cell['source'] = ''.join(lines).splitlines(keepends=True)
+-        cell['execution_count'] = None
+-        cell['outputs'] = []
+-    NOTEBOOK.write_text(json.dumps(notebook, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+-
+-
+-if __name__ == '__main__':
+-    main()

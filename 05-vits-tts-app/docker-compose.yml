@@ -1,0 +1,36 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: 05-vits-tts-app/backend/Dockerfile
+    environment:
+      VITS_RUN_DIR: /model
+      VITS_CHECKPOINT: "${VITS_CHECKPOINT:-best_model.pth}"
+      VITS_DEVICE: cpu
+    volumes:
+      - type: bind
+        source: "${VITS_MODEL_DIR:?Set VITS_MODEL_DIR to a completed run directory}"
+        target: /model
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${VITS_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: 05-vits-tts-app/frontend/Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      VITS_API_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:${VITS_UI_PORT:-8501}:8501"

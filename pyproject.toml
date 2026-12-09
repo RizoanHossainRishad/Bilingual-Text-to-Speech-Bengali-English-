@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bilingual-vits-tts"
+version = "0.1.0"
+description = "Bengali and English VITS training and inference"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = [
+    "data_pipeline",
+    "source",
+    "source.adapters",
+    "source.config",
+    "source.core",
+    "vits_tts_backend",
+]
+
+[tool.setuptools.package-dir]
+data_pipeline = "02-data-preparation-pipeline/data_pipeline"
+source = "03-model-training-pipeline/source"
+vits_tts_backend = "05-vits-tts-app/backend"
+
+[tool.setuptools.package-data]
+"source.config" = ["train.yml"]

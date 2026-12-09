@@ -1,0 +1,61 @@
+ .dockerignore                                      |  37 +++++
+ .gitignore                                         |  22 ++-
+ 01-model-architecture-analysis/README.md           |  11 ++
+ .../diagrams/vits-flow.md                          |  32 ++++
+ 01-model-architecture-analysis/papers/README.md    |   5 +
+ .../study-notes/bilingual-transfer.md              |  10 ++
+ 02-data-preparation-pipeline/README.md             |  48 ++++++
+ .../data_pipeline}/__init__.py                     |   0
+ .../data_pipeline}/__main__.py                     |   0
+ .../data_pipeline}/pipeline.py                     |   0
+ .../diagrams/data-pipeline.svg                     |  44 +++++
+ 03-model-training-pipeline/README.md               |  78 +++++++++
+ .../notebook/export-readme.md                      |  43 +++++
+ .../notebook}/vits-training.ipynb                  | 182 +++++++++++++++------
+ .../requirements.txt                               |   4 -
+ 03-model-training-pipeline/run_commands.md         |  34 ++++
+ .../scripts/sync_notebook.py                       |  53 ++++++
+ .../source}/__init__.py                            |   0
+ .../source}/adapters/__init__.py                   |   0
+ 03-model-training-pipeline/source/adapters/api.py  |   4 +
+ .../source}/adapters/wandb_logging.py              |   0
+ .../source}/config/__init__.py                     |   0
+ .../source}/config/run_spec.py                     |   0
+ .../source}/config/settings.py                     |   1 +
+ .../source}/config/train.yml                       |   2 +-
+ .../source}/core/__init__.py                       |   0
+ .../source}/core/inference.py                      |   0
+ .../source}/core/launch.py                         |   0
+ .../source}/core/model.py                          |   0
+ .../source}/core/train_vits.py                     |   0
+ .../source}/core/training_session.py               |   0
+ .../tests}/__init__.py                             |   0
+ .../tests}/test_entry_points.py                    |   0
+ .../tests}/test_pipeline.py                        |   0
+ .../tests}/test_training.py                        |   0
+ 04-model-optimization/README.md                    |  20 +++
+ 04-model-optimization/benchmarks/.gitkeep          |   0
+ 04-model-optimization/experiments/.gitkeep         |   0
+ 04-model-optimization/results/.gitkeep             |   0
+ 05-vits-tts-app/.env.example                       |   7 +
+ 05-vits-tts-app/README.md                          |  68 ++++++++
+ 05-vits-tts-app/backend/Dockerfile                 |  24 +++
+ 05-vits-tts-app/backend/__init__.py                |   1 +
+ .../api.py => 05-vits-tts-app/backend/main.py      |   0
+ 05-vits-tts-app/backend/requirements.txt           |  12 ++
+ 05-vits-tts-app/docker-compose.gpu.yml             |  14 ++
+ 05-vits-tts-app/docker-compose.yml                 |  36 ++++
+ 05-vits-tts-app/frontend/Dockerfile                |  13 ++
+ .../frontend/app.py                                |   0
+ 05-vits-tts-app/frontend/requirements.txt          |   2 +
+ AGENTS.md                                          |  28 ++--
+ README.md                                          |  89 +++++-----
+ assets/README.md                                   |   3 +
+ assets/audio-samples/bengali/.gitkeep              |   0
+ assets/audio-samples/english/.gitkeep              |   0
+ assets/screenshots/.gitkeep                        |   0
+ assets/training-curves/.gitkeep                    |   0
+ pyproject.toml                                     |  27 +++
+ run_commands.md                                    |  49 ------
+ scripts/sync_notebook.py                           |  27 ---
+ 60 files changed, 829 insertions(+), 201 deletions(-)

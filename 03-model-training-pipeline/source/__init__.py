@@ -1,0 +1,1 @@
+"""Bilingual VITS application."""

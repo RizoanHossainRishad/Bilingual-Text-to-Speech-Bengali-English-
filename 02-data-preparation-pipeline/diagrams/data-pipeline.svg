@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="516" viewBox="0 0 760 516" role="img" aria-labelledby="title desc">
+  <title id="title">Bengali and English data preparation</title>
+  <desc id="desc">Private Hub revisions or local Parquet feed text and WAV validation. Deduplicated clips are split per speaker. Outputs are WAVs, the manifest and audit reports. Compatible preparations can be reused.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#457087"/>
+    </marker>
+  </defs>
+  <rect width="760" height="516" rx="22" fill="#f3f7fa"/>
+  <g font-family="system-ui, sans-serif" fill="#17364b" text-anchor="middle">
+    <text x="380" y="42" font-size="24" font-weight="700">Data preparation</text>
+    <g fill="#fff" stroke="#b6cbd9" stroke-width="2">
+      <rect x="60" y="62" width="280" height="60" rx="12"/>
+      <rect x="420" y="62" width="280" height="60" rx="12"/>
+      <rect x="105" y="150" width="550" height="71" rx="12"/>
+      <rect x="105" y="252" width="550" height="62" rx="12"/>
+      <rect x="105" y="345" width="550" height="65" rx="12"/>
+    </g>
+    <g fill="none" stroke="#457087" stroke-width="2" marker-end="url(#arrow)">
+      <path d="M200 122V136H373V150"/>
+      <path d="M560 122V136H387V150"/>
+      <path d="M380 221V252"/>
+      <path d="M380 314V345"/>
+      <path d="M380 410V439"/>
+    </g>
+    <g font-size="17" font-weight="700">
+      <text x="200" y="88">Private Hugging Face splits</text>
+      <text x="560" y="88">Local Parquet splits</text>
+      <text x="380" y="178">Normalize text and validate WAVs</text>
+      <text x="380" y="279">Resample and deduplicate PCM</text>
+      <text x="380" y="373">Build the speaker-aware split</text>
+    </g>
+    <g font-size="13">
+      <text x="200" y="108">Pin each dataset revision</text>
+      <text x="560" y="108">Hash source shards</text>
+      <text x="380" y="200">NFC, whitespace, mono audio, duration, silence, text alignment</text>
+      <text x="380" y="299">22,050 Hz mono PCM with waveform hashes across languages and splits</text>
+      <text x="380" y="394">Top up seen-speaker validation and hold out unseen speakers</text>
+    </g>
+    <rect x="105" y="439" width="550" height="61" rx="12" fill="#175968"/>
+    <text x="380" y="466" fill="#fff" font-size="16" font-weight="700">WAVs, manifest, character audits, reports, and holdout</text>
+    <text x="380" y="485" fill="#f0fcff" font-size="13">Reuse the prepared cache when source and split settings match</text>
+  </g>
+</svg>
