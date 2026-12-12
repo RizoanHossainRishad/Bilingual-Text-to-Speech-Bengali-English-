@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bilingual-yourtts"
+version = "0.1.0"
+description = "Bengali and English YourTTS training and inference"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["data_pipeline", "source", "source.adapters", "source.config", "source.core", "yourtts_backend"]
+
+[tool.setuptools.package-dir]
+data_pipeline = "02-data-preparation-pipeline/data_pipeline"
+source = "03-model-training-pipeline/source"
+yourtts_backend = "05-yourtts-tts-app/backend"
+
+[tool.setuptools.package-data]
+"source.config" = ["config.yml"]

@@ -1,0 +1,49 @@
+# Relative paths use the project root. Select full explicitly for a full session.
+mode: full
+init_mode: scratch
+data_root: data/prepared
+output_dir: runs
+asset_root: assets/models
+gpu_ids: '0,1'
+resume_dir: null
+checkpoint_path: null
+seed: 54321
+extra_chars: æ
+batch_size: 32
+eval_batch_size: 16
+epochs_per_session: 50
+steps_per_epoch: 5000
+save_every_n_epochs: 1
+keep_last_n_checkpoints: 3
+mixed_precision: true
+workers: 4
+lr_gen: 0.0002
+lr_disc: 0.0002
+smoke:
+  epochs_per_session: 2
+  steps_per_epoch: 10
+  batch_size: 2
+  eval_batch_size: 1
+  limit_train: 8
+  limit_eval: 1
+  workers: 0
+model:
+  num_layers_text_encoder: 10
+  resblock_type_decoder: '2'
+  d_vector_dim: 512
+  embedded_language_dim: 4
+audio:
+  sample_rate: 22050
+  fft_size: 1024
+  win_length: 1024
+  hop_length: 256
+  num_mels: 80
+revisions:
+  bn: cbab4b5f2a9f1b6b76797825ea23d44f43296710
+  en: 92ad8103c0aa47535ed7c4050763ec1ff9ab80af
+local_dirs: {}
+wandb:
+  mode: disabled
+  project: YourTTS
+  entity: null
+transfer_dir: null
