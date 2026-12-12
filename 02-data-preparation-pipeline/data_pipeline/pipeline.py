@@ -57,7 +57,7 @@ def char_report(counts, allowed=BASE_CHARS):
              'count': n, 'allowed': c in allowed} for c, n in sorted(counts.items())]
 
 
-def decode_audio(audio):
+def decode_audio(audio, *, reject_constant=False):
     if not isinstance(audio, dict) or not audio.get('bytes'):
         raise ValueError('missing embedded audio bytes')
     with sf.SoundFile(io.BytesIO(audio['bytes'])) as f:
@@ -70,6 +70,8 @@ def decode_audio(audio):
         wav = f.read(dtype='float32')
     if not np.isfinite(wav).all() or np.max(np.abs(wav)) < 1e-5:
         raise ValueError('nonfinite or silent audio')
+    if reject_constant and wav.min() == wav.max():
+        raise ValueError('audio has no audible variation')
     if sr != RATE:
         divisor = math.gcd(sr, RATE)
         wav = resample_poly(wav, RATE // divisor, sr // divisor).astype('float32')

@@ -89,3 +89,50 @@ python -m source.core.listen "runs/<run-directory>"
 The CLI uses `best_model.pth` and writes `bn.wav` and `en.wav` in the run directory. For interactive synthesis and adjustable inference settings, follow the [app guide](05-yourtts-tts-app/README.md).
 
 The audited dataset has 75,342 clips from 195 speakers. Local CPU smoke validation covered speaker vectors, a training step, checkpoints, and audio generation in both languages. A two-GPU local run reached training steps. Full-run completion and held-out speech-quality results remain pending. See the [evaluation plan](04-model-optimization/README.md) for metrics and benchmark procedure.
+
+## Run YourTTS Inference
+
+Open PowerShell from the downloaded repository root. Copy a trained run under `runs/` with its checkpoint, `config.json`, `language_map.json`, `speaker_map.json`, `speaker_vectors.json`, and `vocabulary.json`. Replace `my-run` and choose the checkpoint filename. Restart FastAPI to select a different checkpoint or load a newer `best_model.pth`.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0
+.\.venv\Scripts\python.exe -m pip install -r 05-yourtts-tts-app/backend/requirements.txt -r 05-yourtts-tts-app/frontend/requirements.txt -e .
+$env:YOURTTS_RUN_DIR = './runs/my-run'
+$env:YOURTTS_CHECKPOINT = 'best_model.pth'
+$env:YOURTTS_DEVICE = 'cpu'
+.\.venv\Scripts\python.exe -m uvicorn yourtts_backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Start Streamlit from a second terminal at the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run 05-yourtts-tts-app/frontend/app.py --server.address 127.0.0.1
+```
+
+Open [YourTTS Inference](http://127.0.0.1:8501). Choose **Saved speaker** to use a voice in the run bundle, or **Reference audio** to use a mono WAV of 0.4 to 6.2 seconds and up to 8 MiB. For references, place the verified training encoder files `model_se.pth.tar` and `config_se.json` under `assets/models/` or set `YOURTTS_ENCODER_DIR` to their directory. This command downloads and verifies the official assets once.
+
+```powershell
+.\.venv\Scripts\python.exe -c "from data_pipeline.vectors import encoder_assets; encoder_assets('assets/models')"
+```
+
+To enable CPU scoring, install the pinned optional requirements and set these variables in the FastAPI terminal before starting or restarting the backend.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r 05-yourtts-tts-app/backend/requirements-utmosv2.txt
+$env:YOURTTS_ENABLE_UTMOSV2 = '1'
+$env:YOURTTS_UTMOSV2_DEVICE = 'cpu'
+```
+
+| Result | Definition |
+| --- | --- |
+| Checkpoint | Loaded filename, available step and epoch, and device recorded with each WAV. |
+| Duration and sample rate | Final WAV frames divided by the sample rate, and that rate in Hz. |
+| Request latency | Streamlit elapsed time through receipt of the full WAV. |
+| Server synthesis time | Text processing, generation, and WAV encoding on the backend. |
+| Model inference time | Total time in the model across chunks, with CUDA work synchronized. |
+| Real-time factor (RTF) | Server synthesis seconds divided by WAV duration. One second for four seconds of audio is `0.25×`. |
+| Reference preparation | Separate time for WAV preparation and speaker-vector extraction. |
+| UTMOSv2 | Local predicted naturalness and scoring time for the generated WAV. Bengali scores are exploratory. |
+
+See the [app guide](05-yourtts-tts-app/README.md) for Bash launch commands, API fields, and the scorer weights revision.

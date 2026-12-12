@@ -2,10 +2,7 @@
 import argparse
 import json
 import time
-from pathlib import Path
-
-NOTEBOOK = (Path(__file__).resolve().parents[1] / 'notebook' /
-            'yourtts-multilingual-multispeaker-ddp.ipynb')
+from sync_notebook import NOTEBOOK
 
 
 def main():
@@ -17,7 +14,7 @@ def main():
         from IPython.core.interactiveshell import InteractiveShell
     except ImportError:
         parser.error('Install IPython with python -m pip install ipython to run the notebook verifier.')
-    cells = json.loads(NOTEBOOK.read_text())['cells']
+    cells = json.loads(NOTEBOOK.read_text(encoding='utf-8'))['cells']
     last_export = max(i for i, cell in enumerate(cells) if cell['metadata'].get('embedded_file'))
     shell = InteractiveShell.instance()
     for index, cell in enumerate(cells):

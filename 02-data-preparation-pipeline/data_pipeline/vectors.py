@@ -11,6 +11,10 @@ from TTS.tts.utils.speakers import SpeakerManager
 from source.core.training_session import atomic_write
 
 RELEASE = 'https://github.com/coqui-ai/TTS/releases/download/speaker_encoder_model/'
+ASSET_HASHES = {
+    'model_se.pth.tar': '8f96efb20cbeeefd81fd8336d7f0155bf8902f82f9474e58ccb19d9e12345172',
+    'config_se.json': 'fae90047dd3669412abaaee851817faed53e9cdae3f0f50f7558c8d4a61cc7b4',
+}
 
 
 def checksum(path):
@@ -21,15 +25,29 @@ def checksum(path):
 def encoder_assets(root):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    paths = [root / name for name in ('model_se.pth.tar', 'config_se.json')]
-    for path in paths:
+    for name in ASSET_HASHES:
+        path = root / name
         if not path.is_file():
             atomic_write(path, lambda tmp: urllib.request.urlretrieve(RELEASE + path.name, tmp))
-    for path, expected in zip(paths, ('8f96efb20cbeeefd81fd8336d7f0155bf8902f82f9474e58ccb19d9e12345172',
-                                      'fae90047dd3669412abaaee851817faed53e9cdae3f0f50f7558c8d4a61cc7b4'), strict=True):
+    return verify_encoder_assets(root)
+
+
+def verify_encoder_assets(root):
+    paths = []
+    for name, expected in ASSET_HASHES.items():
+        path = Path(root) / name
+        if not path.is_file():
+            raise FileNotFoundError(f'Missing speaker encoder asset {name}')
         if checksum(path) != expected:
-            raise ValueError(f'Speaker encoder asset failed checksum: {path}')
+            raise ValueError(f'Speaker encoder asset failed checksum: {name}')
+        paths.append(path)
     return paths
+
+
+def load_speaker_encoder(paths, *, use_cuda=False):
+    return SpeakerManager(
+        encoder_model_path=str(paths[0]), encoder_config_path=str(paths[1]), use_cuda=use_cuda,
+    )
 
 
 def prepare_vectors(rows, cfg):
@@ -48,9 +66,7 @@ def prepare_vectors(rows, cfg):
         use_cuda = cfg.get('vector_device') == 'cuda'
         if use_cuda and not torch.cuda.is_available():
             raise RuntimeError('CUDA speaker-vector extraction needs a visible GPU.')
-        manager = SpeakerManager(
-            encoder_model_path=str(paths[0]), encoder_config_path=str(paths[1]), use_cuda=use_cuda,
-        )
+        manager = load_speaker_encoder(paths, use_cuda=use_cuda)
         vectors = {}
         with torch.inference_mode():
             for row in tqdm(rows, desc='Extracting speaker vectors', unit='clip'):

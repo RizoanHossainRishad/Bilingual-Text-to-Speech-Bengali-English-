@@ -1,8 +1,10 @@
 """Load one checkpoint once, validate text, and synthesize bounded chunks."""
 import re
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 
 import numpy as np
 import soundfile as sf
@@ -44,9 +46,15 @@ class YourTTSInference:
         self.model = make_model(config, self.speakers, self.languages)
         if self.model.tokenizer.characters.vocab != read_json(run / 'vocabulary.json'):
             raise ValueError('Saved vocabulary differs from reconstructed tokenizer')
-        state = load_weights(run / checkpoint, trust_checkpoint)['model']
-        self.model.load_state_dict(state, strict=True)
+        checkpoint_path = run / checkpoint
+        payload = load_weights(checkpoint_path, trust_checkpoint)
+        self.model.load_state_dict(payload['model'], strict=True)
+        progress = {key: payload[key] for key in ('step', 'epoch')
+                    if type(payload.get(key)) is int and payload[key] >= 0}
+        del payload
         self.model.to(self.device).eval()
+        self.device = next(self.model.parameters()).device
+        self.checkpoint = {'filename': checkpoint_path.name, 'device': str(self.device), **progress}
         self.rate = config.audio.sample_rate
         self.vocab = set(self.model.tokenizer.characters.vocab)
         self._synthesis_lock = Lock()
@@ -76,10 +84,23 @@ class YourTTSInference:
         self, text, speaker, language, output, max_chars=100, gap_ms=120, *,
         length_scale=None, inference_noise_scale=None, inference_noise_scale_dp=None,
         max_inference_len=None, seed=None, durations=None,
+        d_vector=None, record_model_inference: Callable[[float], None] | None = None,
     ):
         """Apply inference overrides for one WAV. A frame limit of zero removes the checkpoint cap."""
-        if speaker not in self.speakers or language not in self.languages:
-            raise ValueError('Unknown speaker or language')
+        if language not in self.languages:
+            raise ValueError('Unknown language')
+        if d_vector is None:
+            if speaker not in self.speakers:
+                raise ValueError('Unknown speaker')
+            vector = torch.tensor(self.vectors[speaker], device=self.device)
+        else:
+            if speaker is not None:
+                raise ValueError('Choose either a saved speaker or a reference vector')
+            vector = torch.as_tensor(d_vector, dtype=torch.float32)
+            expected = self.model.embedded_speaker_dim
+            if vector.shape != (expected,) or not torch.isfinite(vector).all() or not vector.any():
+                raise ValueError(f'Reference audio must produce a usable {expected}-value speaker vector')
+            vector = vector.to(self.device)
         if len(text) > 20000 or not 0 <= gap_ms <= 2000 or not 1 <= max_chars <= 160:
             raise ValueError('Request exceeds synthesis limits')
         text = normalize(text)
@@ -94,7 +115,7 @@ class YourTTSInference:
         aux = {
             'speaker_ids': None,
             'language_ids': torch.tensor([self.languages[language]], device=self.device),
-            'd_vectors': torch.tensor(self.vectors[speaker], device=self.device).view(1, -1),
+            'd_vectors': vector.view(1, -1),
             'durations': None,
         }
         if durations is not None:
@@ -127,7 +148,8 @@ class YourTTSInference:
                     for i, ids in enumerate(token_chunks):
                         x = torch.tensor([ids], dtype=torch.long, device=self.device)
                         aux['x_lengths'] = torch.tensor([len(ids)], device=self.device)
-                        wav = self.model.inference(x, aux_input=aux)['model_outputs'].detach().cpu().numpy().reshape(-1)
+                        samples = self._infer_chunk(x, aux, record_model_inference)
+                        wav = samples.detach().cpu().numpy().reshape(-1)
                         if not len(wav) or not np.isfinite(wav).all():
                             raise RuntimeError('Invalid generated audio')
                         if i:
@@ -138,3 +160,16 @@ class YourTTSInference:
                 tmp.unlink(missing_ok=True)
                 raise
         return out
+
+    def _infer_chunk(self, x, aux, record_model_inference):
+        if record_model_inference is None:
+            return self.model.inference(x, aux_input=aux)['model_outputs']
+        stream = torch.cuda.current_stream(self.device) if self.device.type == 'cuda' else None
+        if stream is not None:
+            stream.synchronize()
+        started = perf_counter()
+        outputs = self.model.inference(x, aux_input=aux)
+        if stream is not None:
+            stream.synchronize()
+        record_model_inference(perf_counter() - started)
+        return outputs['model_outputs']

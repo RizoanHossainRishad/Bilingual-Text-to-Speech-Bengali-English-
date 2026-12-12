@@ -5,8 +5,13 @@ from pathlib import Path
 
 STAGE = Path(__file__).resolve().parents[1]
 ROOT = STAGE.parent
-NOTEBOOK = STAGE / 'notebook' / 'yourtts-multilingual-multispeaker-ddp.ipynb'
+NOTEBOOK = STAGE / 'notebook' / 'yourtts-updated (3).ipynb'
 CONFIG = 'source/config/config.yml'
+# The Kaggle upload carries its own training profile and runtime adapters.
+NOTEBOOK_SPECIFIC = {
+    'config.yml', 'requirements.txt', 'source/config/settings.py',
+    'source/core/launch.py', 'source/adapters/notebook.py',
+}
 
 
 def source_for(name):
@@ -16,7 +21,7 @@ def source_for(name):
 
 
 def synchronized_notebook():
-    notebook = json.loads(NOTEBOOK.read_text())
+    notebook = json.loads(NOTEBOOK.read_text(encoding='utf-8'))
     embedded = set()
     for cell in notebook['cells']:
         name = cell.get('metadata', {}).get('embedded_file')
@@ -26,10 +31,13 @@ def synchronized_notebook():
             raise ValueError(f'Duplicate notebook export for {name}')
         embedded.add(name)
         # IPython requires a body even when writing an empty package initializer.
-        contents = source_for(name).read_text(encoding='utf-8') or '\n'
+        if name in NOTEBOOK_SPECIFIC:
+            contents = ''.join(cell['source']).partition('\n')[2]
+        else:
+            contents = source_for(name).read_text(encoding='utf-8') or '\n'
         if name.endswith('.py'):
             compile(contents, name, 'exec')
-        target = '{config_destination()}' if name == CONFIG else '{root}/' + name
+        target = '{config_destination()}' if name in (CONFIG, 'config.yml') else '{root}/' + name
         cell['source'] = [f'%%writefile "{target}"\n', *contents.splitlines(keepends=True)]
         jupyter = cell['metadata'].get('jupyter', {})
         jupyter.pop('source_hidden', None)
@@ -46,10 +54,10 @@ def main():
     args = parser.parse_args()
     rendered = synchronized_notebook()
     if args.check:
-        if NOTEBOOK.read_text() != rendered:
+        if NOTEBOOK.read_text(encoding='utf-8') != rendered:
             parser.error('Run sync_notebook.py to refresh embedded files')
     else:
-        NOTEBOOK.write_text(rendered)
+        NOTEBOOK.write_text(rendered, encoding='utf-8')
 
 
 if __name__ == '__main__':
