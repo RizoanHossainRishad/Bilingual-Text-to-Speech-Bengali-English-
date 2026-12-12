@@ -1,17 +1,27 @@
 """Serve WAV synthesis from a single local VITS checkpoint."""
 import json
+import logging
 import os
-from contextlib import asynccontextmanager
-from pathlib import Path
+import wave
+from contextlib import asynccontextmanager, contextmanager
+from io import BytesIO
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from threading import Lock
+from time import perf_counter
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+
+from .scoring import UTMOSv2Scorer
+
+LOG = logging.getLogger(__name__)
+MAX_SCORE_WAV_BYTES = 64 * 1024 * 1024
 
 
 class InferenceParameters(BaseModel):
@@ -63,7 +73,7 @@ def load_engine():
         raise RuntimeError('Set VITS_RUN_DIR to a completed training run or an extracted backup')
     run = Path(run_setting).expanduser().resolve(strict=True)
     filename = os.environ.get('VITS_CHECKPOINT', 'best_model.pth')
-    if not filename or Path(filename).name != filename:
+    if not filename or Path(filename).name != filename or PureWindowsPath(filename).name != filename:
         raise ValueError('VITS_CHECKPOINT must be a filename inside the run directory')
     if not (run / filename).resolve(strict=True).is_relative_to(run):
         raise ValueError('The checkpoint must resolve inside the run directory')
@@ -110,14 +120,18 @@ async def lifespan(app):
     app.state.speakers = speakers_by_language(engine)
     app.state.inference_parameters = inference_metadata(engine.model)
     app.state.stochastic_durations = engine.model.args.use_sdp
-    app.state.synthesis_lock = Lock()
+    app.state.model_lock = Lock()
+    app.state.scorer = None
+    if os.environ.get('VITS_ENABLE_UTMOSV2') == '1':
+        app.state.scorer = UTMOSv2Scorer(os.environ.get('VITS_UTMOSV2_DEVICE', 'cpu'))
     try:
         yield
     finally:
         del app.state.engine
+        del app.state.scorer
 
 
-app = FastAPI(title='Bengali and English VITS', lifespan=lifespan)
+app = FastAPI(title='VITS Inference', lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -142,23 +156,91 @@ def metadata():
         'sample_rate': app.state.engine.rate,
         'inference_parameters': app.state.inference_parameters,
         'stochastic_durations': app.state.stochastic_durations,
+        'checkpoint': app.state.engine.checkpoint,
+        'utmosv2_enabled': app.state.scorer is not None,
     }
+
+
+@contextmanager
+def model_slot():
+    # The two models share PyTorch RNG state and may share a CUDA device.
+    lock = app.state.model_lock
+    if not lock.acquire(blocking=False):
+        raise HTTPException(503, 'The model is busy. Try again shortly.')
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def wav_details(audio: bytes | bytearray) -> tuple[float, int]:
+    with wave.open(BytesIO(audio), 'rb') as wav:
+        frames, sample_rate = wav.getnframes(), wav.getframerate()
+        if frames == 0:
+            raise wave.Error('WAV contains no frames')
+        wav.setpos(frames - 1)
+        if len(wav.readframes(1)) != wav.getnchannels() * wav.getsampwidth():
+            raise wave.Error('WAV is truncated')
+    return frames / sample_rate, sample_rate
 
 
 @app.post('/synthesize', response_class=Response, responses={200: {'content': {'audio/wav': {}}}})
 def synthesize(request: SynthesisRequest):
     if request.speaker not in app.state.speakers.get(request.language, ()):
         raise HTTPException(422, 'Choose a speaker available for the selected language')
-    lock = app.state.synthesis_lock
-    if not lock.acquire(blocking=False):
-        raise HTTPException(503, 'The model is busy. Try again shortly.')
+    engine = app.state.engine
+    parameters = request.model_dump(exclude={'text', 'speaker', 'language'}, exclude_unset=True)
+    chunk_times = []
     try:
-        with TemporaryDirectory(prefix='vits-wav-') as work:
+        with model_slot(), TemporaryDirectory(prefix='vits-wav-') as work:
             output = Path(work) / 'speech.wav'
-            parameters = request.model_dump(exclude={'text', 'speaker', 'language'}, exclude_unset=True)
-            app.state.engine.synthesize(request.text, request.speaker, request.language, output, **parameters)
-            return Response(output.read_bytes(), media_type='audio/wav')
+            started = perf_counter()
+            engine.synthesize(
+                request.text, request.speaker, request.language, output,
+                record_model_inference=chunk_times.append, **parameters,
+            )
+            synthesis_seconds = perf_counter() - started
+            audio = output.read_bytes()
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    finally:
-        lock.release()
+
+    duration, sample_rate = wav_details(audio)
+    headers = {
+        'X-VITS-Checkpoint': json.dumps(engine.checkpoint, ensure_ascii=True),
+        'X-VITS-Synthesis-Seconds': f'{synthesis_seconds:.9f}',
+        'X-VITS-Model-Inference-Seconds': f'{sum(chunk_times):.9f}',
+        'X-VITS-Audio-Seconds': f'{duration:.9f}',
+        'X-VITS-Sample-Rate': str(sample_rate),
+        'X-VITS-RTF': f'{synthesis_seconds / duration:.9f}',
+    }
+    return Response(audio, media_type='audio/wav', headers=headers)
+
+
+def score_wav(scorer: UTMOSv2Scorer, audio: bytearray) -> dict[str, float]:
+    try:
+        wav_details(audio)
+    except (wave.Error, EOFError) as exc:
+        raise HTTPException(422, 'Send a complete PCM WAV') from exc
+    with model_slot():
+        try:
+            return scorer.score(audio)
+        except Exception as exc:
+            LOG.exception('UTMOSv2 scoring failed')
+            raise HTTPException(503, 'UTMOSv2 is unavailable. Check the API terminal and scorer setup.') from exc
+
+
+@app.post('/score/utmosv2', openapi_extra={
+    'requestBody': {'required': True, 'content': {'audio/wav': {'schema': {'type': 'string', 'format': 'binary'}}}},
+})
+async def score_utmosv2(request: Request) -> dict[str, float]:
+    scorer = app.state.scorer
+    if scorer is None:
+        raise HTTPException(503, 'Enable UTMOSv2 scoring on the backend first')
+    if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'audio/wav':
+        raise HTTPException(415, 'Send the WAV as audio/wav')
+    audio = bytearray()
+    async for chunk in request.stream():
+        if len(audio) + len(chunk) > MAX_SCORE_WAV_BYTES:
+            raise HTTPException(413, 'UTMOSv2 scores WAV files up to 64 MiB')
+        audio.extend(chunk)
+    return await run_in_threadpool(score_wav, scorer, audio)

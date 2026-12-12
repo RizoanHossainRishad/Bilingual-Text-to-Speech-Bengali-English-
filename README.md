@@ -139,7 +139,7 @@ Training and validation loss curves, alignment visualizations and checkpoint com
 ### Prerequisites
 
 - Python environment compatible with the pinned dependencies.
-- Git.
+- Git if cloning the repository.
 - PyTorch with compatible CUDA support for GPU training.
 - Hugging Face access token for private datasets.
 - A trained model checkpoint for inference.
@@ -171,19 +171,51 @@ Training parameters are managed through YAML configuration.
 
 See the [training guide](03-model-training-pipeline/README.md) for local GPU and Kaggle setup, or the [tmux commands](03-model-training-pipeline/run_commands.md) to launch an existing prepared dataset.
 
-## Running the Text-to-Speech Application
-
-The application consists of a FastAPI backend and a Streamlit frontend.
+## Running VITS Inference
 
 ```text
-User → Frontend → FastAPI → VITS Model → WAV Audio
+[Text and saved speaker] → [VITS checkpoint] → [Play or download WAV]
+                                            ↳ [Optional UTMOSv2 score]
 ```
 
-A compatible model checkpoint, model configuration, vocabulary and speaker/language mappings are required.
+Open PowerShell at the downloaded or cloned repository root, where `pyproject.toml` is located. Use a completed run or restored backup containing `config.json`, `speaker_map.json`, `language_map.json`, `vocabulary.json`, and a checkpoint together. Replace `my-run` below with your run directory and set `VITS_CHECKPOINT` to the filename to load.
 
-The application allows users to select a language and speaker, enter text, generate speech, listen to the output and download the resulting WAV file.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchaudio==2.6.0 torchvision==0.21.0
+.\.venv\Scripts\python.exe -m pip install -r 05-vits-tts-app/backend/requirements.txt -r 05-vits-tts-app/frontend/requirements.txt -e .
+$env:VITS_RUN_DIR = './03-model-training-pipeline/runs/my-run'
+$env:VITS_CHECKPOINT = 'best_model.pth'
+$env:VITS_DEVICE = 'cpu'
+.\.venv\Scripts\python.exe -m uvicorn vits_tts_backend.main:app --host 127.0.0.1 --port 8000
+```
 
-Use a completed local training run or a restored backup as the model bundle. Start FastAPI and Streamlit locally, or use the read-only model mount with Docker Compose. [Application guide](05-vits-tts-app/README.md)
+Start Streamlit in a second terminal at the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run 05-vits-tts-app/frontend/app.py --server.address 127.0.0.1
+```
+
+Open [VITS Inference](http://127.0.0.1:8501) and choose a language and saved speaker. The page shows the loaded filename, saved step and epoch when available, and device. Each clip keeps the metadata from its synthesis response. Restart FastAPI to load a newer `best_model.pth` or switch checkpoints.
+
+| Result | Definition |
+| --- | --- |
+| Audio duration and sample rate | The final WAV frame count divided by its sample rate, and that rate in Hz. |
+| Request latency | Streamlit wall time from sending the request until it receives the full WAV. |
+| Server synthesis time | Backend time for text processing, generation, and WAV encoding. |
+| Model inference time | Time spent inside the VITS model across all chunks, including completion of CUDA work. |
+| Real-time factor (RTF) | Server synthesis seconds divided by WAV duration. One second of synthesis for four seconds of audio is `0.25×`. |
+| UTMOSv2 and scoring time | Optional predicted naturalness and separate backend scoring time, including first-use model loading. Bengali scores are exploratory. |
+
+Install the optional scorer, then set these variables in the FastAPI terminal before starting or restarting the backend. The first score loads the pinned official v1.3.0 model on CPU and may download weights. [UTMOSv2 release](https://github.com/sarulab-speech/UTMOSv2/releases/tag/v1.3.0)
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r 05-vits-tts-app/backend/requirements-utmosv2.txt
+$env:VITS_ENABLE_UTMOSV2 = '1'
+$env:VITS_UTMOSV2_DEVICE = 'cpu'
+```
+
+See the [application guide](05-vits-tts-app/README.md) for Bash commands, GPU and Docker setup, and the scorer weights revision.
 
 ## Model Optimization
 

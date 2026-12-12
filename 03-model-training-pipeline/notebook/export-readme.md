@@ -33,7 +33,8 @@ For a one-GPU host, set `gpu_ids: '0'` in the YAML and pass `--gpus 0`. Resume w
 Keep the checkpoint and `config.json`, `speaker_map.json`, `language_map.json`, and `vocabulary.json` in the same directory. Set `VITS_CHECKPOINT` to select a filename other than `best_model.pth`.
 
 ```bash
-VITS_RUN_DIR=/absolute/path/to/completed/run python -m uvicorn source.adapters.api:app --host 127.0.0.1 --port 8000
+VITS_RUN_DIR=./runs/my-run VITS_CHECKPOINT=best_model.pth \
+  python -m uvicorn source.adapters.api:app --host 127.0.0.1 --port 8000
 ```
 
 In a second terminal, run:
@@ -42,4 +43,6 @@ In a second terminal, run:
 python -m streamlit run source/pages/synthesize.py --server.address 127.0.0.1
 ```
 
-Choose a language and set **Speaking pace** to control predicted speech duration. **Advanced inference settings** contains voice and rhythm variation, chunk size, pauses, frame limits, a random seed, and manual token durations. Settings apply to the generated WAV.
+Open [VITS Inference](http://127.0.0.1:8501). Choose a language and saved speaker. **Advanced inference settings** contains voice and rhythm variation, chunk size, pauses, frame limits, a random seed, and manual token durations. Each result shows the checkpoint that generated it, audio duration and sample rate, synthesis timings, and the ratio of server synthesis time to audio duration.
+
+For optional local scoring, run `python -m pip install -r requirements-utmosv2.txt`. Set `VITS_ENABLE_UTMOSV2=1` and `VITS_UTMOSV2_DEVICE=cpu` in the backend environment before starting FastAPI. Bengali scores are exploratory. [Pinned UTMOSv2 weights revision](https://huggingface.co/sarulab-speech/UTMOSv2/commit/506474f2b33dc77c234d668cc419be1861899cad)

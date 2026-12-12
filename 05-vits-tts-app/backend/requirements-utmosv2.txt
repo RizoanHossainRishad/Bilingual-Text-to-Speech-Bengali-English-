@@ -1,0 +1,2 @@
+# Optional scoring with official UTMOSv2 v1.3.0.
+utmosv2 @ https://github.com/sarulab-speech/UTMOSv2/archive/14a281c6072d6fad2bf31f992ed2e60304400075.tar.gz

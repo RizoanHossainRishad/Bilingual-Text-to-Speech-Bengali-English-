@@ -1,6 +1,7 @@
 """Streamlit page for bilingual WAV synthesis through the local API."""
 import json
 import os
+from time import perf_counter
 
 import requests
 import streamlit as st
@@ -17,6 +18,15 @@ def speaker_label(speaker):
     if isinstance(identity, list) and len(identity) == 3:
         return f'{identity[1]} · {identity[2]}'
     return speaker
+
+
+def checkpoint_label(checkpoint):
+    parts = [checkpoint['filename']]
+    for key in ('step', 'epoch'):
+        if checkpoint.get(key) is not None:
+            parts.append(f'{key.title()} {checkpoint[key]:,}')
+    parts.append(checkpoint['device'])
+    return ' · '.join(parts)
 
 
 def inference_controls(language, metadata):
@@ -69,8 +79,11 @@ def generate_speech(text, language, speaker, parameters, duration_text):
             return None
     try:
         with st.spinner('Generating speech…'):
+            started = perf_counter()
             response = requests.post(f'{API_URL}/synthesize', timeout=120,
                                      json={'text': text, 'language': language, 'speaker': speaker, **parameters})
+            audio = response.content
+            request_seconds = perf_counter() - started
             if response.status_code in (422, 503):
                 detail = response.json().get('detail')
                 if isinstance(detail, list):
@@ -80,15 +93,80 @@ def generate_speech(text, language, speaker, parameters, duration_text):
                 st.error(detail if isinstance(detail, str) else 'Check the text, speaker, and inference settings.')
                 return None
             response.raise_for_status()
-            return response.content
-    except requests.RequestException:
+            return {
+                'audio': audio,
+                'request_seconds': request_seconds,
+                'headers': response.headers,
+                'checkpoint': json.loads(response.headers.get('X-VITS-Checkpoint', 'null')),
+            }
+    except (requests.RequestException, ValueError):
         st.error('Speech generation failed. Check the API terminal and try again.')
         return None
 
 
+def score_speech(audio):
+    try:
+        with st.spinner('Scoring with UTMOSv2…'):
+            response = requests.post(f'{API_URL}/score/utmosv2', data=audio,
+                                     headers={'Content-Type': 'audio/wav'}, timeout=(5, 900))
+            if response.status_code in (413, 415, 422, 503):
+                st.warning(response.json()['detail'])
+                return None
+            response.raise_for_status()
+            return response.json()
+    except requests.RequestException:
+        st.warning('UTMOSv2 scoring is unavailable. Check the API terminal and try again.')
+        return None
+
+
+def wav_metric(headers, name, format_spec='.3f', unit=' s'):
+    value = headers.get(f'X-VITS-{name}')
+    return f'{float(value):{format_spec}}{unit}' if value is not None else '—'
+
+
+def show_result(language, scoring_enabled=False):
+    result = st.session_state.get(f'{language}:result')
+    if result is None:
+        return
+    with st.container(border=True):
+        st.subheader('Last generated audio')
+        if result['checkpoint']:
+            st.caption(f'Generated with {checkpoint_label(result["checkpoint"])}')
+        audio, headers = result['audio'], result['headers']
+        st.audio(audio, format='audio/wav')
+        st.download_button('Download WAV', data=audio, file_name='speech.wav', mime='audio/wav', on_click='ignore')
+
+        duration, rate, rtf = st.columns(3)
+        duration.metric('Audio duration', wav_metric(headers, 'Audio-Seconds'))
+        rate.metric('Sample rate', wav_metric(headers, 'Sample-Rate', ',.0f', ' Hz'))
+        rtf.metric('Real-time factor (RTF)', wav_metric(headers, 'RTF', '.3f', '×'),
+                   help='Server synthesis time divided by audio duration. 1 second for 4 seconds of audio is 0.25×.')
+
+        latency, synthesis, inference = st.columns(3)
+        latency.metric('Request latency', f'{result["request_seconds"]:.3f} s',
+                       help='From Streamlit sending the request to receiving the full WAV.')
+        synthesis.metric('Server synthesis time', wav_metric(headers, 'Synthesis-Seconds'),
+                         help='Text processing, audio generation, and WAV encoding on the backend.')
+        inference.metric('Model inference time', wav_metric(headers, 'Model-Inference-Seconds'),
+                         help='Total time spent in the VITS model across all chunks.')
+
+        if st.button('Score with UTMOSv2', disabled=not scoring_enabled,
+                     help=None if scoring_enabled else 'Enable UTMOSv2 on the backend to score this WAV.'):
+            if score := score_speech(audio):
+                result['score'] = score
+        if score := result.get('score'):
+            naturalness, scoring = st.columns(2)
+            naturalness.metric('Predicted naturalness (MOS)', f'{score["predicted_mos"]:.2f}',
+                               help='UTMOSv2 estimates naturalness on a 1 to 5 scale.')
+            scoring.metric('Scoring time', f'{score["scoring_seconds"]:.3f} s',
+                           help='Backend scoring time, including scorer startup on first use.')
+            if language == 'bn':
+                st.caption('Bengali UTMOSv2 scores are exploratory.')
+
+
 def main():
-    st.set_page_config(page_title='Bengali and English VITS')
-    st.title('Bilingual Speech Synthesis')
+    st.set_page_config(page_title='VITS Inference')
+    st.title('VITS Inference')
     try:
         response = requests.get(f'{API_URL}/metadata', timeout=5)
         response.raise_for_status()
@@ -96,27 +174,26 @@ def main():
         speakers = metadata['speakers_by_language']
     except requests.RequestException:
         st.error('The speech API is unavailable. Start FastAPI and reload this page.')
+        show_result(st.session_state.get('result_language'))
         return
 
+    if checkpoint := metadata.get('checkpoint'):
+        st.caption(f'Loaded checkpoint · {checkpoint_label(checkpoint)}')
     languages = [lang for lang, names in speakers.items() if names]
     if not languages:
         st.error('The loaded model has no speakers available for synthesis.')
         return
     language = st.selectbox('Language', languages, format_func=lambda lang: LANGUAGE_NAMES.get(lang, lang))
+    st.session_state['result_language'] = language
     speaker = st.selectbox('Speaker', speakers[language], format_func=speaker_label)
     text = st.text_area('Text to synthesize', max_chars=1000)
     parameters, duration_text = {}, ''
     if metadata.get('inference_parameters'):
         parameters, duration_text = inference_controls(language, metadata)
-    audio_key = f'{language}:audio'
     if st.button('Generate speech', disabled=not text.strip()):
-        audio = generate_speech(text, language, speaker, parameters, duration_text)
-        if audio is not None:
-            st.session_state[audio_key] = audio
-    if audio := st.session_state.get(audio_key):
-        st.caption('Last generated audio')
-        st.audio(audio, format='audio/wav')
-        st.download_button('Download WAV', data=audio, file_name='speech.wav', mime='audio/wav', on_click='ignore')
+        if result := generate_speech(text, language, speaker, parameters, duration_text):
+            st.session_state[f'{language}:result'] = result
+    show_result(language, metadata.get('utmosv2_enabled', False))
 
 
 if __name__ == '__main__':

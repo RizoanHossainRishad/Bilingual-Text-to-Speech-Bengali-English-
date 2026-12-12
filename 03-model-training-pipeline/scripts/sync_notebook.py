@@ -11,7 +11,9 @@ NOTEBOOK = TRAINING / 'notebook/vits-training.ipynb'
 RELOCATED = {
     '.gitignore': ROOT / '.gitignore',
     'README.md': TRAINING / 'notebook/export-readme.md',
+    'requirements-utmosv2.txt': APP / 'backend/requirements-utmosv2.txt',
     'source/adapters/api.py': APP / 'backend/main.py',
+    'source/adapters/scoring.py': APP / 'backend/scoring.py',
     'source/pages/synthesize.py': APP / 'frontend/app.py',
 }
 
