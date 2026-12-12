@@ -1,9 +1,9 @@
 # VITS TTS application
 
-Streamlit collects text and speaker choices, then calls FastAPI for the generated WAV. The backend loads the VITS model once and reads the same model construction and inference code used by the training package.
+Streamlit collects text, speaker choices, and inference settings, then calls FastAPI for the generated WAV. The backend loads the VITS model once and uses the same model construction and inference code as the training package.
 
 ```text
-[Language, speaker, text] → [Streamlit] → [FastAPI] → [Shared VITS inference] → [WAV]
+[Language, speaker, text, settings] → [Streamlit] → [FastAPI] → [VITS inference] → [WAV]
 ```
 
 ## Model bundle
@@ -13,10 +13,39 @@ Obtain a completed run from your own training or an existing run backup. Keep `c
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /health` | Reports readiness after model initialization. |
-| `GET /metadata` | Lists available speakers by language and the audio sample rate. |
-| `POST /synthesize` | Accepts `text`, `language`, and `speaker` and returns WAV audio. Input is limited to 1,000 characters. |
+| `GET /metadata` | Lists speakers by language, the audio sample rate, and inference defaults and limits. |
+| `POST /synthesize` | Accepts `text`, `language`, `speaker`, and optional inference settings. Returns WAV audio for up to 1,000 input characters. |
 
 One request runs through the model at a time. Other synthesis requests receive HTTP 503 while it is busy. Invalid input returns HTTP 422.
+
+## Inference controls
+
+Streamlit remembers settings for each language during the session. To compare Bengali pacing, generate the same sentence with the same speaker and seed at `length_scale` values of `1.0` and `1.2`. The app applies each change to the requested WAV. Training and checkpoint files stay on disk as saved.
+
+| API field | What it controls | Accepted values |
+| --- | --- | --- |
+| `length_scale` | Speaking pace. Larger values give predicted tokens more time. | 0.25 to 3.0 |
+| `inference_noise_scale` | Random variation in the sound of the voice. | 0 to 2.0 |
+| `inference_noise_scale_dp` | Random variation in predicted rhythm when the checkpoint uses stochastic durations. | 0 to 2.0 |
+| `max_chars` | Maximum characters per generated chunk. | 1 to 160, defaults to 100 |
+| `gap_ms` | Silence between generated chunks. | 0 to 2,000 ms, defaults to 120 |
+| `max_inference_len` | Maximum decoder frames per chunk. Small values can cut off speech. | 1 to 8,192, or 0 for no cap |
+| `seed` | Repeats random choices on the same checkpoint and device. | 0 to 4,294,967,295 |
+| `durations` | Manual timing for one text chunk. Supply one nonnegative integer per tokenizer token, including blanks. | 1 to 4,096 frames in total |
+
+Leave a setting out to use its default. Pace and rhythm variation apply when VITS predicts durations. Manual timings bypass that prediction. For example, a checkpoint with blank insertion represents `Hi` with five tokens, so it accepts five frame counts.
+
+Use a speaker ID returned by `GET /metadata`. Send settings as top-level fields in the request body.
+
+```json
+{
+  "text": "আজ আমি বাংলা বলি।",
+  "language": "bn",
+  "speaker": "<speaker ID from /metadata>",
+  "length_scale": 1.2,
+  "seed": 42
+}
+```
 
 ## Local CPU app
 

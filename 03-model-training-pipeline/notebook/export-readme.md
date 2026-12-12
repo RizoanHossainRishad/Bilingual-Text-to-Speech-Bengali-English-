@@ -41,3 +41,5 @@ In a second terminal, run:
 ```bash
 python -m streamlit run source/pages/synthesize.py --server.address 127.0.0.1
 ```
+
+Choose a language and set **Speaking pace** to control predicted speech duration. **Advanced inference settings** contains voice and rhythm variation, chunk size, pauses, frame limits, a random seed, and manual token durations. Settings apply to the generated WAV.
