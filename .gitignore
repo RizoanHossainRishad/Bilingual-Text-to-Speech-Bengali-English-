@@ -1,0 +1,61 @@
+# Python and tooling
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Local environments
+.venv/
+venv/
+.conda/
+
+# Credentials and machine-specific configuration
+.env
+.env.*
+!.env.example
+*.local.yml
+*.local.yaml
+.aws/
+.ssh/
+.netrc
+*.pem
+*.key
+
+# Local review documents
+/ENGINEERING_REPORT.md
+/AGENTS.md
+
+# Private datasets and staging directories
+/data/
+/02-data-preparation-pipeline/data/
+/02-data-preparation-pipeline/data_pipeline/data/
+/03-model-training-pipeline/data/
+/data_pipeline/data/
+.prepare-yourtts-*/
+
+# Generated training, model, and backup directories
+runs/
+wandb/
+/backups/
+/assets/models/
+/05-yourtts-tts-app/backend/models/
+/.yourtts_project/
+.vits/
+.vits_project/
+vits_backups/
+*.pth
+*.pth.tar
+*.pt
+*.ckpt
+*.safetensors
+*.onnx
+
+# Runtime logs
+*.log
+events.out.tfevents.*
+resolved_environment.txt
